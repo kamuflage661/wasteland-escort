@@ -9,6 +9,7 @@ const Unit = preload("res://scripts/unit.gd")
 const Classes = preload("res://scripts/classes.gd")
 const SquadAI = preload("res://scripts/ai.gd")
 const Anchors = preload("res://assets/anchors.gd")
+const Sounds = preload("res://assets/sounds.gd")
 
 const PORT := 7777
 const SNAP_INTERVAL := 1.0 / 15.0
@@ -30,6 +31,8 @@ const POSTURE_NAMES := ["standing", "crouching", "prone"]
 const POSTURE_SPRITES := ["stand", "crouch", "prone"]
 const STANCE_NAMES := ["defend", "patrol", "berserk"]
 const FOG_TINT := Color(0.33, 0.33, 0.38)
+const WEAPON_SOUND := {"Pistol": "shot_pistol", "Rifle": "shot_rifle", "Shotgun": "shot_shotgun",
+	"Machine gun": "shot_mg", "Grenade launcher": "shot_launcher", "Machete": "swing", "Bite": "bite", "Claws": "swing"}
 
 # Offset coordinates (col, row).
 const ATTACK_SPAWN := [Vector2i(2, 9), Vector2i(3, 10), Vector2i(2, 11), Vector2i(3, 12), Vector2i(2, 13), Vector2i(3, 14)]
@@ -74,6 +77,14 @@ var drag_start := Vector2.ZERO
 var drag_now := Vector2.ZERO
 var next_id := 1
 var tex := {}
+var sfx := {}
+var music_player: AudioStreamPlayer
+var music_on := true
+var voice_cooldown := 0.0
+var step_timer := 0.0
+var prev_state := "menu"
+var hurry_said := false
+var active_sounds := 0
 
 var camera: Camera2D
 var hud_top: Label
@@ -101,6 +112,7 @@ func _ready() -> void:
 	camera.position = iso(map.hex_to_world(_oh(Vector2i(17, 12))))
 	_build_hud()
 	_build_menu()
+	_load_audio()
 	multiplayer.peer_connected.connect(_on_peer_connected)
 	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
 	multiplayer.connected_to_server.connect(_on_connected)
@@ -248,6 +260,107 @@ func _back_to_menu() -> void:
 	get_tree().reload_current_scene()
 
 
+# ================= sound and music =================
+
+func _load_audio() -> void:
+	for k in Sounds.SOUNDS:
+		var list := []
+		for p in Sounds.SOUNDS[k]:
+			list.append(load(p))
+		sfx[k] = list
+	music_player = AudioStreamPlayer.new()
+	music_player.volume_db = -9.0
+	add_child(music_player)
+	_play_music("wasteland")
+
+
+func _play_music(track: String) -> void:
+	var s: AudioStream = load(Sounds.MUSIC[track])
+	if s is AudioStreamOggVorbis:
+		(s as AudioStreamOggVorbis).loop = true
+	if music_player.stream == s and music_player.playing:
+		return
+	music_player.stream = s
+	if music_on:
+		music_player.play()
+
+
+## Play a sound once. With a world position it is placed on the map (quieter far from the camera).
+func play(key: String, world_pos = null, vol := 0.0) -> void:
+	var list: Array = sfx.get(key, [])
+	if list.is_empty() or active_sounds > 40:
+		return
+	var p
+	if world_pos == null:
+		var a := AudioStreamPlayer.new()
+		a.stream = list[randi() % list.size()]
+		a.volume_db = vol
+		p = a
+	else:
+		var a2 := AudioStreamPlayer2D.new()
+		a2.stream = list[randi() % list.size()]
+		a2.volume_db = vol
+		a2.position = iso(world_pos)
+		a2.max_distance = 1800.0
+		a2.attenuation = 1.3
+		p = a2
+	add_child(p)
+	active_sounds += 1
+	p.finished.connect(func():
+		active_sounds -= 1
+		p.queue_free())
+	p.play()
+
+
+## A soldier callout, in your squad's voice (Blue male, Red female). Only your own squad's voice plays.
+func say(team: int, line: String, force := false) -> void:
+	if team != my_team or (voice_cooldown > 0.0 and not force):
+		return
+	voice_cooldown = 2.5
+	play("voice_%s_%s" % ["m" if team == 0 else "f", line], null, 2.0)
+
+
+## Sound effect from the simulation: played here and sent to an online client.
+func _sfx(key: String, pos: Vector2, vol := 0.0) -> void:
+	_fx(["sfx", key, pos, vol])
+
+
+func _voice(team: int, line: String) -> void:
+	_fx(["voice", team, line])
+
+
+func _announce_round() -> void:
+	hurry_said = false
+	_play_music("tension")
+	var tag := "m" if my_team == 0 else "f"
+	play("voice_%s_round" % tag, null, 2.0)
+	get_tree().create_timer(0.8).timeout.connect(func(): play("voice_%s_%d" % [tag, mini(round_num, 3)], null, 2.0))
+	get_tree().create_timer(1.6).timeout.connect(func(): play("voice_%s_go" % tag, null, 2.0))
+
+
+## Local audio that depends on the game state: round results, the hurry-up call, footsteps.
+func _audio_step(delta: float) -> void:
+	voice_cooldown -= delta
+	if state != prev_state:
+		if (state == "round_over" or state == "match_over") and prev_state == "playing":
+			var won := last_winner == my_team
+			_play_music("wasteland")
+			play("jingle_win" if won else "jingle_lose", null, -2.0)
+			say(my_team, ("mission_completed" if state == "match_over" else "you_win") if won else
+				("mission_failed" if state == "match_over" else "you_lose"), true)
+		prev_state = state
+	if state == "playing" and time_left < 60.0 and not hurry_said:
+		hurry_said = true
+		say(my_team, "hurry_up", true)
+	step_timer -= delta
+	if step_timer <= 0.0 and state == "playing":
+		step_timer = 0.32
+		for u in units:
+			if u.alive and u.moving and u.team == my_team and not u.animal:
+				play("step", u.pos, -14.0)
+				break
+
+
 # ================= rounds =================
 
 func start_round() -> void:
@@ -289,6 +402,7 @@ func start_round() -> void:
 	if mode == "ai":
 		ai.reset()
 	_log("Round %d: %s attacks, %s defends." % [round_num, TEAM_NAMES[attacker_team], TEAM_NAMES[defender_team]])
+	_announce_round()
 	_update_fog()
 	_focus_camera()
 
@@ -409,6 +523,7 @@ func start_grab(u) -> void:
 func _finish_grab(u) -> void:
 	if captive.alive and captive.holder == null and dist_hex(u.pos, captive.pos) <= GRAB_RANGE + 0.3:
 		captive.holder = u
+		_sfx("chain", u.pos)
 		_log("%s grabbed the chain" % _name(u))
 
 
@@ -439,6 +554,10 @@ func _add_fx(f: Array) -> void:
 			blasts.append({"p": f[1], "r": f[2], "t": 0.5})
 		"noise":
 			noises.append({"p": f[1], "team": f[2], "t": 1.5})
+		"sfx":
+			play(f[1], f[2], f[3])
+		"voice":
+			say(f[1], f[2])
 
 
 # ================= main loop =================
@@ -469,6 +588,7 @@ func _process(delta: float) -> void:
 			snap_timer = SNAP_INTERVAL
 			net_state.rpc(_make_snapshot())
 			fx_out = []
+	_audio_step(delta)
 	_update_hud()
 	queue_redraw()
 
@@ -501,6 +621,7 @@ func _update_units(delta: float) -> void:
 				if u.smash_timer <= 0.0 and map.tile(u.smash_hex) == HexMap.DOOR:
 					map.smash(u.smash_hex)
 					_fx(["noise", map.hex_to_world(u.smash_hex), u.team])
+					_sfx("door_break", map.hex_to_world(u.smash_hex), 2.0)
 					_log("%s smashed a door" % _name(u))
 
 		# Look for targets a few times per second.
@@ -558,6 +679,7 @@ func _bark(u, delta: float) -> void:
 		return
 	u.bark = BARK_EVERY
 	_noise(u.pos, 10.0, u.team)
+	_sfx("bark", u.pos)
 	for e in units:
 		if e.alive and e.team != u.team and _can_see(u, e):
 			e.revealed[u.team] = REVEAL_TIME
@@ -604,6 +726,7 @@ func _update_pickups() -> void:
 			if p["kind"] == "ammo" and dist_hex(u.pos, map.hex_to_world(p["hex"])) < 0.6:
 				u.ammo = u.max_ammo
 				pickups.erase(p)
+				_sfx("ammo", u.pos)
 				_log("%s picked up ammo" % _name(u))
 				break
 
@@ -617,6 +740,7 @@ func _try_pickup(u) -> void:
 			u.ammo = Classes.MACHINEGUN["ammo"]
 			u.max_ammo = u.ammo
 			pickups.erase(p)
+			_sfx("gun_pickup", u.pos)
 			_log("%s picked up the machine gun" % _name(u))
 			return
 
@@ -630,6 +754,11 @@ func _try_smash(u) -> void:
 			u.smash_hex = h
 			u.smash_timer = SMASH_TIME
 			_fx(["noise", u.pos, u.team])
+			_sfx("smash", map.hex_to_world(h))
+			var hpos: Vector2 = map.hex_to_world(h)
+			get_tree().create_timer(1.0).timeout.connect(func():
+				if u.smash_timer > 0.0:
+					_sfx("smash", hpos))
 			return
 
 
@@ -641,6 +770,7 @@ func _fire(u, t) -> void:
 	if u.ammo > 0:
 		u.ammo -= 1
 	u.flash = 0.08
+	_sfx(WEAPON_SOUND.get(w["name"], "shot_rifle"), u.pos, -4.0 if w["melee"] else 0.0)
 	var d: float = dist_hex(u.pos, t.pos)
 	var chance: float = w["accuracy"] - 0.3 * d / w["range"] + 0.15 * (u.skill - 0.5)
 	if t.cls == "cat":
@@ -661,11 +791,13 @@ func _fire(u, t) -> void:
 		if randf() > chance:
 			land += Vector2.from_angle(randf() * TAU) * randf_range(0.7, 2.0) * HexMap.STEP
 		_fx(["shot", u.pos, land, "grenade"])
+		_voice(u.team, "fire_in_the_hole")
 		_explode(land, w["area"], w["damage"], u)
 		return
 
 	if w["melee"]:
 		if randf() < chance:
+			_sfx("hit_melee", t.pos, -3.0)
 			_hit(t, w["damage"], u, true)
 		return
 
@@ -721,10 +853,17 @@ func _hit(t, dmg: float, shooter, aimed: bool) -> void:
 	t.hit_flash = 0.2
 	t.grab_timer = 0.0
 	t.smash_timer = 0.0
+	if t.cls == "cat":
+		_sfx("meow", t.pos, -4.0)
 	if t.hp <= 0.0:
 		_log("%s killed %s (%s)" % [_name(shooter), _name(t), part])
+		if t != captive and shooter.team >= 0 and shooter.team != t.team:
+			_voice(shooter.team, "target_destroyed")
 		_kill(t, shooter)
-	elif part == "head":
+		return
+	if t.team >= 0 and not t.animal and t.hp < t.max_hp * 0.5 and randf() < 0.35:
+		_voice(t.team, "medic")
+	if part == "head":
 		_log("%s hit %s in the head" % [_name(shooter), _name(t)])
 
 
@@ -743,6 +882,7 @@ func _kill(t, shooter) -> void:
 
 func _explode(p: Vector2, radius: float, dmg: float, shooter) -> void:
 	_fx(["blast", p, radius * HexMap.STEP])
+	_sfx("explosion", p, 3.0)
 	_noise(p, 18.0, shooter.team)
 	var c_hex: Vector2i = map.world_to_hex(p)
 	for h in map.hexes_in_range(c_hex, int(ceil(radius))):
@@ -878,6 +1018,14 @@ func issue(cmd: Dictionary) -> void:
 		net_order.rpc_id(1, cmd)
 	elif mode == "ai" or mode == "host":
 		apply_order(my_team, cmd)
+	# Local feedback for the player who gave the order.
+	var c: String = cmd.get("cmd", "")
+	if c == "move" and randf() < 0.4:
+		say(my_team, "go_go_go")
+	elif c == "posture" and cmd.get("v", 0) == Unit.Posture.PRONE:
+		say(my_team, "get_down")
+	elif c != "next":
+		play("click", null, -8.0)
 
 
 @rpc("any_peer", "call_remote", "reliable")
@@ -975,7 +1123,9 @@ func net_state(s: Dictionary) -> void:
 		captive = _make_captive()
 		captive.pos = s["cap"][0]
 		attacker_team = s["att"]
+		round_num = s["round"]
 		_focus_camera()
+		_announce_round()
 	time_left = s["t"]
 	round_num = s["round"]
 	score = s["score"]
@@ -1098,6 +1248,7 @@ func _finish_select(add: bool) -> void:
 					best = u
 		if best != null and not selected.has(best):
 			selected.append(best)
+			play("select", null, -10.0)
 	else:
 		for u in units:
 			if u.alive and u.team == my_team and rect.has_point(iso(u.pos)) and not selected.has(u):
@@ -1141,6 +1292,12 @@ func _key(k: InputEventKey) -> void:
 			for u in units:
 				if u.alive and u.team == my_team and u.cls == cls and not selected.has(u):
 					selected.append(u)
+		KEY_M:
+			music_on = not music_on
+			if music_on:
+				music_player.play()
+			else:
+				music_player.stop()
 		KEY_F1:
 			if mode == "ai":
 				fog_enabled = not fog_enabled
@@ -1223,7 +1380,7 @@ func _update_hud() -> void:
 		lines.append("%s (%s)  HP %d/%d  ammo %s  %s%s%s" % [u.cls, u.weapon["name"], int(u.hp), int(u.max_hp),
 			ammo, posture, STANCE_NAMES[u.stance], extra])
 	lines.append("LMB select/drag   RMB move   1-5 classes, 6 animal   Ctrl+A all   X/C/V stand/crouch/prone   " +
-		"D/P/B defend/patrol/berserk   G grab chain   E pick up gun   F smash door   S stop   Arrows/wheel camera")
+		"D/P/B defend/patrol/berserk   G grab chain   E pick up gun   F smash door   S stop   Arrows/wheel camera   M music")
 	hud_bottom.text = "\n".join(lines)
 	hud_bottom.position = Vector2(12, vp.y - hud_bottom.size.y - 10)
 	banner.text = _banner()
