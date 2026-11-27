@@ -52,7 +52,7 @@ The design is in [DESIGN.md](DESIGN.md).
 | S | Stop |
 | Arrows, mouse wheel | Move camera, zoom |
 | Enter | Next round |
-| M | Music on/off |
+| M / N | Music on/off, sound effects on/off (also switches in the start menu; remembered between sessions) |
 | F1, Esc | Fog of war on/off, pause (vs AI only) |
 
 **Stances:** *Defend* holds position and shoots. *Patrol* walks back and forth along the last move order. *Berserk* chases any enemy it sees.

@@ -80,6 +80,10 @@ var tex := {}
 var sfx := {}
 var music_player: AudioStreamPlayer
 var music_on := true
+var sfx_on := true
+var music_toggle: CheckButton
+var sfx_toggle: CheckButton
+const SETTINGS_PATH := "user://settings.cfg"
 var voice_cooldown := 0.0
 var step_timer := 0.0
 var prev_state := "menu"
@@ -175,6 +179,17 @@ func _build_menu() -> void:
 	b_join.text = "Join game"
 	b_join.pressed.connect(_start_join)
 	box.add_child(b_join)
+	var audio_row := HBoxContainer.new()
+	audio_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	music_toggle = CheckButton.new()
+	music_toggle.text = "Music"
+	music_toggle.toggled.connect(_set_music)
+	audio_row.add_child(music_toggle)
+	sfx_toggle = CheckButton.new()
+	sfx_toggle.text = "Sound effects"
+	sfx_toggle.toggled.connect(_set_sfx)
+	audio_row.add_child(sfx_toggle)
+	box.add_child(audio_row)
 	menu_status = _make_label(14)
 	menu_status.autowrap_mode = TextServer.AUTOWRAP_WORD
 	menu_status.custom_minimum_size = Vector2(420, 0)
@@ -271,7 +286,36 @@ func _load_audio() -> void:
 	music_player = AudioStreamPlayer.new()
 	music_player.volume_db = -9.0
 	add_child(music_player)
+	var cfg := ConfigFile.new()
+	if cfg.load(SETTINGS_PATH) == OK:
+		music_on = cfg.get_value("audio", "music", true)
+		sfx_on = cfg.get_value("audio", "sfx", true)
+	music_toggle.set_pressed_no_signal(music_on)
+	sfx_toggle.set_pressed_no_signal(sfx_on)
 	_play_music("wasteland")
+
+
+func _set_music(on: bool) -> void:
+	music_on = on
+	music_toggle.set_pressed_no_signal(on)
+	if on:
+		music_player.play()
+	else:
+		music_player.stop()
+	_save_settings()
+
+
+func _set_sfx(on: bool) -> void:
+	sfx_on = on
+	sfx_toggle.set_pressed_no_signal(on)
+	_save_settings()
+
+
+func _save_settings() -> void:
+	var cfg := ConfigFile.new()
+	cfg.set_value("audio", "music", music_on)
+	cfg.set_value("audio", "sfx", sfx_on)
+	cfg.save(SETTINGS_PATH)
 
 
 func _play_music(track: String) -> void:
@@ -288,7 +332,7 @@ func _play_music(track: String) -> void:
 ## Play a sound once. With a world position it is placed on the map (quieter far from the camera).
 func play(key: String, world_pos = null, vol := 0.0) -> void:
 	var list: Array = sfx.get(key, [])
-	if list.is_empty() or active_sounds > 40:
+	if not sfx_on or list.is_empty() or active_sounds > 40:
 		return
 	var p
 	if world_pos == null:
@@ -1293,11 +1337,9 @@ func _key(k: InputEventKey) -> void:
 				if u.alive and u.team == my_team and u.cls == cls and not selected.has(u):
 					selected.append(u)
 		KEY_M:
-			music_on = not music_on
-			if music_on:
-				music_player.play()
-			else:
-				music_player.stop()
+			_set_music(not music_on)
+		KEY_N:
+			_set_sfx(not sfx_on)
 		KEY_F1:
 			if mode == "ai":
 				fog_enabled = not fog_enabled
@@ -1380,7 +1422,7 @@ func _update_hud() -> void:
 		lines.append("%s (%s)  HP %d/%d  ammo %s  %s%s%s" % [u.cls, u.weapon["name"], int(u.hp), int(u.max_hp),
 			ammo, posture, STANCE_NAMES[u.stance], extra])
 	lines.append("LMB select/drag   RMB move   1-5 classes, 6 animal   Ctrl+A all   X/C/V stand/crouch/prone   " +
-		"D/P/B defend/patrol/berserk   G grab chain   E pick up gun   F smash door   S stop   Arrows/wheel camera   M music")
+		"D/P/B defend/patrol/berserk   G grab chain   E pick up gun   F smash door   S stop   Arrows/wheel camera   M music   N sounds")
 	hud_bottom.text = "\n".join(lines)
 	hud_bottom.position = Vector2(12, vp.y - hud_bottom.size.y - 10)
 	banner.text = _banner()
