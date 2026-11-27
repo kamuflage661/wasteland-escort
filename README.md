@@ -1,23 +1,37 @@
-# Wasteland Escort: prototype
+# Wasteland Escort
 
-A first playable version of the design doc: one hex map, two 5-unit squads, the escort mode, and an AI opponent for testing. Everything is drawn in code (no art yet), so the project runs as soon as you open it.
+A real-time tactical game in isometric pixel art. Two 5-person squads, plus a dog and a cat, fight over a chained captive on one hex map. One side must free her and drive off in the car; the other must stop them. You can play against the AI, or online against a friend.
+
+The design is in [DESIGN.md](DESIGN.md).
 
 ## Run it
 
 1. Install Godot 4.3 or newer (the standard version, not .NET) from godotengine.org.
-2. Open Godot, click **Import**, and select `project.godot` in this folder.
-3. Press **F5** (Run Project).
+2. Open Godot, click **Import**, and select `project.godot` in this folder. The first import takes a few seconds while Godot imports the sprites.
+3. Press **F5** (Run Project). The start menu offers **Play vs AI**, **Host online game** and **Join game**.
 
-## Rules in this build
+## Playing online
 
-- You are blue, the AI is red. Round 1 you attack, round 2 you defend, and a third round decides a 1:1 tie.
-- Attackers: get a unit next to the captive (white figure in the jail), press **G** to take the chain (2.5 s, cancelled by moving or being hit), then drag her to the **CAR** (teal hex; its spot changes every round).
-- Defenders win if 20 minutes pass. Killing the whole other squad also wins. Killing the captive loses the round for the side that killed her.
-- If the chain holder dies, she stays where she is until someone grabs the chain. Either side can grab it.
-- Units shoot on their own once they spot an enemy. Hit chance drops with distance, cover, crouching or lying down, and shooting on the move.
-- Hits roll head, legs or torso. Armour only protects the torso. Head hits do double damage, and leg hits slow the unit down.
-- Missed shots can hit anyone near the line of fire, including your own units and the captive. Grenades hurt everyone in the blast.
-- Shots make noise. Enemies turn toward it, and red rings show you where enemy shots came from.
+- One player clicks **Host online game**. The menu shows their local IP address.
+- The other types that address and clicks **Join game**. The host plays Blue, the joining player Red.
+- **On the same network:** use the address the menu shows.
+- **Over the internet:** the host must forward **UDP port 7777** on their router and give their public IP. The easier option is for both of you to install a free VPN such as [Tailscale](https://tailscale.com) and use the host's Tailscale address.
+- The host's computer runs the game; the other player sends orders and sees what the host sends back.
+
+## Rules
+
+- Round 1: Blue attacks, Red defends. Round 2: sides swap. At 1:1 a third round decides it.
+- **Attackers:** get a human next to the captive (white figure in the jail), press **G** to take her chain (2.5 s; moving or being hit cancels it), then drag her to the **car**. The car's spot changes every round.
+- **Defenders** win when 20 minutes pass. Killing every human on the other side also wins. Killing the captive loses the round for the side that killed her.
+- If the chain holder dies, she stays put until anyone grabs the chain, so defenders can take her back.
+- **Auto-fire:** units shoot on their own once they spot an enemy. Hit chance falls with distance, cover, crouching or lying down, and shooting on the move.
+- **Hit locations:** head, legs or torso. Armour only protects the torso. Head hits do double damage; leg hits slow the unit.
+- **Friendly fire:** a miss can hit anyone near the line of fire, including the captive. Grenades hurt everyone in the blast.
+- **Noise:** shots make noise. Enemies turn toward it, and red rings show you where enemy shots came from.
+- **Doors** block movement and sight. Your melee fighter smashes one with **F** (2 s, loud); grenades blow them open too.
+- **Pickups:** walk over an ammo box to refill. One **machine gun** lies on the map; press **E** next to it to take it.
+- **The dog (Blue)** barks when it sees enemies: your squad sees them for 3 seconds, but everyone nearby hears the dog. It bites hard.
+- **The cat (Red)** is hard to spot, silent, and sees far: a scout. It barely fights.
 
 ## Controls
 
@@ -26,26 +40,29 @@ A first playable version of the design doc: one hex map, two 5-unit squads, the 
 | Left click / drag | Select units (Shift adds) |
 | Right click | Move selected units |
 | 1–5 | Select melee / shotgun / pistol / explosives / rifle |
+| 6 | Select your animal |
 | Ctrl+A | Select all |
 | X / C / V | Stand / crouch / lie down |
 | D / P / B | Stance: defend / patrol / berserk |
 | G | Grab the captive's chain |
+| E | Pick up the machine gun |
+| F | Smash a door (melee) |
 | S | Stop |
 | Arrows, mouse wheel | Move camera, zoom |
-| F1 | Toggle fog of war (debug) |
-| Esc | Pause (debug) |
 | Enter | Next round |
+| F1, Esc | Fog of war on/off, pause (vs AI only) |
 
 **Stances:** *Defend* holds position and shoots. *Patrol* walks back and forth along the last move order. *Berserk* chases any enemy it sees.
 
-## Where things live
+## Project layout
 
-- `scripts/classes.gd`: class stats (HP, armour, weapons). Change these to balance the game.
-- `scripts/hex_map.gd`: map layout, line of sight, pathfinding.
-- `scripts/main.gd`: rules, combat, input, drawing, HUD.
-- `scripts/ai.gd`: the test opponent.
+- `scripts/main.gd`: rules, combat, orders, online sync, menu, HUD, drawing.
+- `scripts/classes.gd`: class, animal and weapon stats. Balance the game here.
+- `scripts/hex_map.gd`: map layout, doors, line of sight, pathfinding.
+- `scripts/ai.gd`: the AI opponent (vs AI mode).
+- `assets/`: sprites, generated by `tools/make_sprites.py`. Edit that script and run `python3 tools/make_sprites.py` (needs Pillow and NumPy) to redraw them.
 - `MATCH_TIME` at the top of `main.gd`: set it to 300 for quick 5-minute tests.
 
-## Not in this build yet
+## Not in yet
 
-Online host and join, the dog and cat, ammo pickups, found heavy weapons, smashing doors, throwing obstacles, climbing onto objects, real sprites, and story.
+Throwing obstacles, climbing onto objects, sound effects, a story intro, and more maps.

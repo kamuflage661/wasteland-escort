@@ -19,6 +19,10 @@ func reset() -> void:
 	think = 0.0
 	var defending: bool = game.attacker_team != team
 	for u in _mine():
+		if u.animal:
+			u.posture = Unit.Posture.STAND
+			u.stance = Unit.Stance.BERSERK if u.cls == "dog" else Unit.Stance.DEFEND
+			continue
 		if defending:
 			u.posture = Unit.Posture.CROUCH
 			u.stance = Unit.Stance.BERSERK if u.cls == "melee" else Unit.Stance.DEFEND
@@ -48,6 +52,10 @@ func update(delta: float) -> void:
 
 func _mine() -> Array:
 	return game.units.filter(func(u): return u.alive and u.team == team)
+
+
+func _humans() -> Array:
+	return game.units.filter(func(u): return u.alive and u.team == team and not u.animal)
 
 
 func _closest(arr: Array, p: Vector2):
@@ -96,7 +104,9 @@ func _attack() -> void:
 				_advance(u, holder.hex, 2, i)
 				i += 1
 	elif holder == null:
-		var grabber = _closest(mine, cap.pos)
+		var grabber = _closest(_humans(), cap.pos)
+		if grabber == null:
+			return
 		if game.can_grab(grabber):
 			if grabber.grab_timer <= 0.0:
 				game.start_grab(grabber)
@@ -133,7 +143,9 @@ func _defend() -> void:
 		return
 	if holder == null and game.map.distance(cap.hex, cap.home) > 1:
 		# She is loose outside the jail: grab her and drag her back.
-		var g = _closest(mine, cap.pos)
+		var g = _closest(_humans(), cap.pos)
+		if g == null:
+			return
 		if game.can_grab(g):
 			if g.grab_timer <= 0.0:
 				game.start_grab(g)

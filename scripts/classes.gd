@@ -29,4 +29,21 @@ const CLASSES := {
 		"weapon": {"name": "Rifle", "range": 12.0, "damage": 38.0, "accuracy": 0.8, "rate": 2.2,
 			"ammo": 20, "noise": 16, "area": 0.0, "falloff": false, "melee": false},
 	},
+	# Animals: the blue squad has the dog, the red squad the cat.
+	# The dog barks at enemies it sees, revealing them to its squad (and itself to everyone nearby).
+	# The cat is hard to spot and almost silent: a scout.
+	"dog": {
+		"letter": "D", "hp": 70.0, "armor": 0, "speed": 140.0, "vision": 10, "skill": 0.5, "animal": true,
+		"weapon": {"name": "Bite", "range": 1.2, "damage": 22.0, "accuracy": 0.8, "rate": 0.8,
+			"ammo": -1, "noise": 6, "area": 0.0, "falloff": false, "melee": true},
+	},
+	"cat": {
+		"letter": "K", "hp": 45.0, "armor": 0, "speed": 135.0, "vision": 12, "skill": 0.5, "animal": true,
+		"weapon": {"name": "Claws", "range": 1.1, "damage": 9.0, "accuracy": 0.75, "rate": 0.9,
+			"ammo": -1, "noise": 0, "area": 0.0, "falloff": false, "melee": true},
+	},
 }
+
+## Heavy weapon lying somewhere on the map. Any human can pick it up with E.
+const MACHINEGUN := {"name": "Machine gun", "range": 9.0, "damage": 20.0, "accuracy": 0.6, "rate": 0.18,
+	"ammo": 120, "noise": 18, "area": 0.0, "falloff": false, "melee": false}

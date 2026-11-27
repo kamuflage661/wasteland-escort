@@ -1,82 +1,124 @@
 extends Node2D
-## Wasteland Escort prototype: one hex map, two 5-unit squads, escort mode, AI opponent.
-## Rounds swap attacker and defender; first to 2 round wins takes the match.
+## Wasteland Escort: one hex map, two 5-unit squads plus a dog and a cat, escort mode.
+## Play against the AI, or online: one player hosts, the other joins by IP.
+## The host (or the single-player game) runs the whole simulation; an online client only
+## sends orders and draws the snapshots the host sends back.
 
 const HexMap = preload("res://scripts/hex_map.gd")
 const Unit = preload("res://scripts/unit.gd")
 const Classes = preload("res://scripts/classes.gd")
 const SquadAI = preload("res://scripts/ai.gd")
+const Anchors = preload("res://assets/anchors.gd")
 
-const PLAYER_TEAM := 0
-const AI_TEAM := 1
+const PORT := 7777
+const SNAP_INTERVAL := 1.0 / 15.0
 const MATCH_TIME := 1200.0       # 20 minutes
 const CLASS_ORDER := ["melee", "shotgun", "pistol", "explosives", "rifle"]
+const ANIMALS := ["dog", "cat"]  # team 0 has the dog, team 1 the cat
 const VISION_HALF := 1.0472      # 60 degrees each side of facing
 const AWARE_RADIUS := 2          # hexes a unit notices all around it
-const GRAB_TIME := 2.5           # seconds to take the chain
+const GRAB_TIME := 2.5
 const GRAB_RANGE := 1.5          # hex steps
-const CHAIN_LEN := 0.7           # hex steps
-const WALL_H := 26.0
-const COVER_H := 11.0
+const SMASH_TIME := 2.0
+const CHAIN_LEN := 0.7
+const BARK_EVERY := 3.0
+const REVEAL_TIME := 3.0
 
 const TEAM_COLORS := [Color(0.35, 0.65, 1.0), Color(1.0, 0.4, 0.3)]
+const TEAM_NAMES := ["Blue", "Red"]
 const POSTURE_NAMES := ["standing", "crouching", "prone"]
+const POSTURE_SPRITES := ["stand", "crouch", "prone"]
 const STANCE_NAMES := ["defend", "patrol", "berserk"]
+const FOG_TINT := Color(0.33, 0.33, 0.38)
 
 # Offset coordinates (col, row).
-const ATTACK_SPAWN := [Vector2i(2, 9), Vector2i(3, 10), Vector2i(2, 11), Vector2i(3, 12), Vector2i(2, 13)]
-const DEFEND_SPAWN := [Vector2i(24, 10), Vector2i(27, 13), Vector2i(21, 11), Vector2i(25, 17), Vector2i(30, 10)]
+const ATTACK_SPAWN := [Vector2i(2, 9), Vector2i(3, 10), Vector2i(2, 11), Vector2i(3, 12), Vector2i(2, 13), Vector2i(3, 14)]
+const DEFEND_SPAWN := [Vector2i(24, 10), Vector2i(27, 13), Vector2i(21, 11), Vector2i(25, 17), Vector2i(30, 10), Vector2i(26, 9)]
 const CAPTIVE_HOME := Vector2i(26, 11)
 const CAR_SPOTS := [Vector2i(2, 2), Vector2i(2, 21), Vector2i(17, 1), Vector2i(17, 22), Vector2i(31, 21)]
+const AMMO_SPOTS := [Vector2i(6, 7), Vector2i(12, 10), Vector2i(19, 6), Vector2i(15, 15), Vector2i(28, 4),
+	Vector2i(30, 17), Vector2i(10, 4), Vector2i(11, 19)]
+const GUN_SPOTS := [Vector2i(11, 3), Vector2i(17, 11), Vector2i(12, 18), Vector2i(32, 3)]
 
 var map: HexMap
 var ai
+var mode := "menu"               # menu, ai, host, client
+var my_team := 0
+var state := "menu"              # menu, waiting, playing, round_over, match_over, disconnected
 var units := []
+var unit_by_id := {}
 var captive
+var pickups := []                # {"kind": "ammo" | "machinegun", "hex": Vector2i}
 var car_hex := Vector2i.ZERO
 var time_left := MATCH_TIME
 var round_num := 1
+var round_id := 0
 var score := [0, 0]
-var attacker_team := PLAYER_TEAM
-var state := "playing"           # playing, round_over, match_over
-var banner_text := ""
+var attacker_team := 0
+var last_winner := -1
+var last_reason := ""
 var paused := false
 var fog_enabled := true
 var fog_timer := 0.0
+var snap_timer := 0.0
 var visible_hexes := {}
 var visible_ids := {}
 var noises := []
 var shots := []
 var blasts := []
+var fx_out := []                 # effects to send to the client with the next snapshot
 var events := PackedStringArray()
 var selected := []
 var dragging := false
 var drag_start := Vector2.ZERO
 var drag_now := Vector2.ZERO
 var next_id := 1
+var tex := {}
 
 var camera: Camera2D
 var hud_top: Label
 var hud_bottom: Label
 var banner: Label
+var menu: PanelContainer
+var ip_edit: LineEdit
+var menu_status: Label
 
 
 # ================= setup =================
 
 func _ready() -> void:
 	randomize()
+	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	for n in Anchors.ANCHORS:
+		tex[n] = load("res://assets/%s.png" % n)
 	map = HexMap.new()
 	map.generate()
-	ai = SquadAI.new(self, AI_TEAM)
+	ai = SquadAI.new(self, 1)
 	camera = Camera2D.new()
+	camera.zoom = Vector2(1.4, 1.4)
 	add_child(camera)
 	camera.make_current()
+	camera.position = iso(map.hex_to_world(_oh(Vector2i(17, 12))))
 	_build_hud()
-	start_round()
+	_build_menu()
+	multiplayer.peer_connected.connect(_on_peer_connected)
+	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
+	multiplayer.connected_to_server.connect(_on_connected)
+	multiplayer.connection_failed.connect(_on_connection_failed)
+	multiplayer.server_disconnected.connect(_on_server_disconnected)
+
+
+func _make_label(size: int) -> Label:
+	var l := Label.new()
+	l.add_theme_font_size_override("font_size", size)
+	l.add_theme_color_override("font_outline_color", Color.BLACK)
+	l.add_theme_constant_override("outline_size", 5)
+	return l
 
 
 func _build_hud() -> void:
 	var layer := CanvasLayer.new()
+	layer.name = "Hud"
 	add_child(layer)
 	hud_top = _make_label(16)
 	hud_top.position = Vector2(12, 8)
@@ -88,52 +130,182 @@ func _build_hud() -> void:
 	layer.add_child(banner)
 
 
-func _make_label(size: int) -> Label:
-	var l := Label.new()
-	l.add_theme_font_size_override("font_size", size)
-	l.add_theme_color_override("font_outline_color", Color.BLACK)
-	l.add_theme_constant_override("outline_size", 5)
-	return l
+func _build_menu() -> void:
+	var layer := CanvasLayer.new()
+	layer.layer = 2
+	add_child(layer)
+	menu = PanelContainer.new()
+	layer.add_child(menu)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 10)
+	menu.add_child(box)
+	var title := _make_label(40)
+	title.text = "WASTELAND ESCORT"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(title)
+	var sub := _make_label(15)
+	sub.text = "Free the captive and reach the car - or stop them."
+	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(sub)
+	var b_ai := Button.new()
+	b_ai.text = "Play vs AI"
+	b_ai.pressed.connect(_start_ai)
+	box.add_child(b_ai)
+	var b_host := Button.new()
+	b_host.text = "Host online game (port %d)" % PORT
+	b_host.pressed.connect(_start_host)
+	box.add_child(b_host)
+	ip_edit = LineEdit.new()
+	ip_edit.placeholder_text = "Host's IP address"
+	ip_edit.text = "127.0.0.1"
+	box.add_child(ip_edit)
+	var b_join := Button.new()
+	b_join.text = "Join game"
+	b_join.pressed.connect(_start_join)
+	box.add_child(b_join)
+	menu_status = _make_label(14)
+	menu_status.autowrap_mode = TextServer.AUTOWRAP_WORD
+	menu_status.custom_minimum_size = Vector2(420, 0)
+	box.add_child(menu_status)
 
 
 func _oh(o: Vector2i) -> Vector2i:
 	return map.offset_to_axial(o.x, o.y)
 
 
+# ================= menu and network =================
+
+func _start_ai() -> void:
+	mode = "ai"
+	my_team = 0
+	menu.hide()
+	round_num = 1
+	score = [0, 0]
+	start_round()
+
+
+func _start_host() -> void:
+	var peer := ENetMultiplayerPeer.new()
+	var err := peer.create_server(PORT, 1)
+	if err != OK:
+		menu_status.text = "Could not open port %d (error %d)." % [PORT, err]
+		return
+	multiplayer.multiplayer_peer = peer
+	mode = "host"
+	my_team = 0
+	state = "waiting"
+	var addrs := PackedStringArray()
+	for a in IP.get_local_addresses():
+		if a.count(".") == 3 and not a.begins_with("127.") and not a.begins_with("169.254."):
+			addrs.append(a)
+	menu_status.text = "Waiting for a player to join...\nYour address: %s\n(Over the internet, forward UDP port %d or use a VPN such as Tailscale.)" % [
+		", ".join(addrs), PORT]
+
+
+func _start_join() -> void:
+	var peer := ENetMultiplayerPeer.new()
+	var err := peer.create_client(ip_edit.text.strip_edges(), PORT)
+	if err != OK:
+		menu_status.text = "Could not start connecting (error %d)." % err
+		return
+	multiplayer.multiplayer_peer = peer
+	mode = "client"
+	my_team = 1
+	state = "waiting"
+	menu_status.text = "Connecting to %s..." % ip_edit.text
+
+
+func _on_peer_connected(_id: int) -> void:
+	if mode == "host" and state == "waiting":
+		menu.hide()
+		round_num = 1
+		score = [0, 0]
+		start_round()
+
+
+func _on_connected() -> void:
+	menu.hide()
+
+
+func _on_connection_failed() -> void:
+	multiplayer.multiplayer_peer = null
+	mode = "menu"
+	state = "menu"
+	menu_status.text = "Could not connect. Check the address, and that the host is waiting."
+
+
+func _on_peer_disconnected(_id: int) -> void:
+	if mode == "host":
+		state = "disconnected"
+
+
+func _on_server_disconnected() -> void:
+	state = "disconnected"
+
+
+func _back_to_menu() -> void:
+	multiplayer.multiplayer_peer = null
+	get_tree().reload_current_scene()
+
+
+# ================= rounds =================
+
 func start_round() -> void:
+	map.generate()
+	round_id += 1
 	units.clear()
+	unit_by_id.clear()
 	selected.clear()
 	noises.clear()
 	shots.clear()
 	blasts.clear()
-	attacker_team = PLAYER_TEAM if round_num % 2 == 1 else AI_TEAM
+	attacker_team = 0 if round_num % 2 == 1 else 1
 	var defender_team: int = 1 - attacker_team
 	for i in CLASS_ORDER.size():
 		_spawn(attacker_team, CLASS_ORDER[i], _oh(ATTACK_SPAWN[i]), 0.0)
 		_spawn(defender_team, CLASS_ORDER[i], _oh(DEFEND_SPAWN[i]), PI)
+	for team in 2:
+		var spot: Vector2i = ATTACK_SPAWN[5] if team == attacker_team else DEFEND_SPAWN[5]
+		_spawn(team, ANIMALS[team], _oh(spot), 0.0 if team == attacker_team else PI)
 
-	captive = Unit.new()
-	captive.team = -1
-	captive.cls = "captive"
-	captive.letter = "C"
-	captive.hp = 60.0
-	captive.max_hp = 60.0
+	captive = _make_captive()
 	captive.home = _oh(CAPTIVE_HOME)
 	captive.hex = captive.home
 	captive.pos = map.hex_to_world(captive.hex)
+	captive.net_pos = captive.pos
+
+	pickups.clear()
+	var spots: Array = AMMO_SPOTS.duplicate()
+	spots.shuffle()
+	for i in 4:
+		pickups.append({"kind": "ammo", "hex": _oh(spots[i])})
+	pickups.append({"kind": "machinegun", "hex": _oh(GUN_SPOTS[randi() % GUN_SPOTS.size()])})
 
 	car_hex = _oh(CAR_SPOTS[randi() % CAR_SPOTS.size()])
 	time_left = MATCH_TIME
 	state = "playing"
-	banner_text = ""
-	ai.reset()
+	last_winner = -1
+	last_reason = ""
+	if mode == "ai":
+		ai.reset()
+	_log("Round %d: %s attacks, %s defends." % [round_num, TEAM_NAMES[attacker_team], TEAM_NAMES[defender_team]])
 	_update_fog()
-	if attacker_team == PLAYER_TEAM:
-		_log("Round %d: you ATTACK. Free the captive and reach the car." % round_num)
-		camera.position = iso(map.hex_to_world(_oh(ATTACK_SPAWN[2])))
-	else:
-		_log("Round %d: you DEFEND. Stop the escape." % round_num)
-		camera.position = iso(map.hex_to_world(_oh(DEFEND_SPAWN[0])))
+	_focus_camera()
+
+
+func _focus_camera() -> void:
+	var spot: Vector2i = ATTACK_SPAWN[2] if my_team == attacker_team else DEFEND_SPAWN[0]
+	camera.position = iso(map.hex_to_world(_oh(spot)))
+
+
+func _make_captive():
+	var c = Unit.new()
+	c.team = -1
+	c.cls = "captive"
+	c.letter = "C"
+	c.hp = 60.0
+	c.max_hp = 60.0
+	return c
 
 
 func _spawn(team: int, cls: String, h: Vector2i, facing: float) -> void:
@@ -150,14 +322,28 @@ func _spawn(team: int, cls: String, h: Vector2i, facing: float) -> void:
 	u.speed = c["speed"]
 	u.vision = c["vision"]
 	u.skill = c["skill"]
+	u.animal = c.get("animal", false)
 	u.weapon = c["weapon"]
 	u.ammo = c["weapon"]["ammo"]
+	u.max_ammo = u.ammo
 	u.hex = h
 	u.pos = map.hex_to_world(h)
+	u.net_pos = u.pos
 	u.facing = facing
 	u.patrol_a = h
 	u.patrol_b = h
 	units.append(u)
+	unit_by_id[u.id] = u
+
+
+func _next_round() -> void:
+	if state == "round_over":
+		round_num += 1
+		start_round()
+	elif state == "match_over":
+		score = [0, 0]
+		round_num = 1
+		start_round()
 
 
 # ================= helpers =================
@@ -175,7 +361,9 @@ func dist_hex(a: Vector2, b: Vector2) -> float:
 
 
 func _speed(u) -> float:
-	var s: float = u.speed * [1.0, 0.6, 0.3][u.posture]
+	var s: float = u.speed
+	if not u.animal:
+		s *= [1.0, 0.6, 0.3][u.posture]
 	if u.leg_wound:
 		s *= 0.6
 	if captive != null and captive.holder == u:
@@ -183,10 +371,10 @@ func _speed(u) -> float:
 	return s
 
 
-func _alive_count(team: int) -> int:
+func _alive_humans(team: int) -> int:
 	var n := 0
 	for u in units:
-		if u.alive and u.team == team:
+		if u.alive and u.team == team and not u.animal:
 			n += 1
 	return n
 
@@ -194,7 +382,9 @@ func _alive_count(team: int) -> int:
 func _name(u) -> String:
 	if u == captive:
 		return "the captive"
-	return ("Your " if u.team == PLAYER_TEAM else "AI ") + u.cls
+	if u.team < 0:
+		return "someone"
+	return "%s %s" % [TEAM_NAMES[u.team], u.cls]
 
 
 func _log(text: String) -> void:
@@ -204,7 +394,9 @@ func _log(text: String) -> void:
 
 
 func can_grab(u) -> bool:
-	return captive.alive and captive.holder == null and dist_hex(u.pos, captive.pos) <= GRAB_RANGE
+	if u.animal or not captive.alive or captive.holder != null:
+		return false
+	return dist_hex(u.pos, captive.pos) <= GRAB_RANGE
 
 
 func start_grab(u) -> void:
@@ -233,21 +425,49 @@ func spread(goal: Vector2i, n: int) -> Array:
 	return out
 
 
+func _fx(f: Array) -> void:
+	_add_fx(f)
+	if mode == "host":
+		fx_out.append(f)
+
+
+func _add_fx(f: Array) -> void:
+	match f[0]:
+		"shot":
+			shots.append({"a": f[1], "b": f[2], "kind": f[3], "t": 0.35 if f[3] == "grenade" else 0.12})
+		"blast":
+			blasts.append({"p": f[1], "r": f[2], "t": 0.5})
+		"noise":
+			noises.append({"p": f[1], "team": f[2], "t": 1.5})
+
+
 # ================= main loop =================
 
 func _process(delta: float) -> void:
 	_move_camera(delta)
-	if state == "playing" and not paused:
+	var sim := (mode == "ai" or mode == "host") and state == "playing" and not paused
+	if sim:
 		time_left -= delta
 		_update_units(delta)
 		_update_captive()
-		ai.update(delta)
+		_update_pickups()
+		if mode == "ai":
+			ai.update(delta)
+		_check_win()
+	elif mode == "client":
+		_client_step(delta)
+	if state != "menu" and state != "waiting" and not paused:
 		fog_timer -= delta
 		if fog_timer <= 0.0:
 			fog_timer = 0.15
 			_update_fog()
-		_check_win()
 		_update_effects(delta)
+	if mode == "host" and state != "waiting" and state != "disconnected":
+		snap_timer -= delta
+		if snap_timer <= 0.0:
+			snap_timer = SNAP_INTERVAL
+			net_state.rpc(_make_snapshot())
+			fx_out = []
 	_update_hud()
 	queue_redraw()
 
@@ -260,9 +480,11 @@ func _update_units(delta: float) -> void:
 		u.flash -= delta
 		u.hit_flash -= delta
 		u.heard_timer -= delta
+		u.revealed[0] = maxf(0.0, u.revealed[0] - delta)
+		u.revealed[1] = maxf(0.0, u.revealed[1] - delta)
 		u.hex = map.world_to_hex(u.pos)
 
-		# Taking the chain takes time and is cancelled by moving.
+		# Taking the chain and smashing doors take time; moving cancels them.
 		if u.grab_timer > 0.0:
 			if not u.path.is_empty():
 				u.grab_timer = 0.0
@@ -270,6 +492,15 @@ func _update_units(delta: float) -> void:
 				u.grab_timer -= delta
 				if u.grab_timer <= 0.0:
 					_finish_grab(u)
+		if u.smash_timer > 0.0:
+			if not u.path.is_empty():
+				u.smash_timer = 0.0
+			else:
+				u.smash_timer -= delta
+				if u.smash_timer <= 0.0 and map.tile(u.smash_hex) == HexMap.DOOR:
+					map.smash(u.smash_hex)
+					_fx(["noise", map.hex_to_world(u.smash_hex), u.team])
+					_log("%s smashed a door" % _name(u))
 
 		# Look for targets a few times per second.
 		u.scan -= delta
@@ -281,6 +512,8 @@ func _update_units(delta: float) -> void:
 		var t = u.target
 		var in_range := false
 		if t != null:
+			if u.cls == "dog":
+				_bark(u, delta)
 			var d: float = dist_hex(u.pos, t.pos)
 			var area: float = w["area"]
 			in_range = d <= w["range"] and (area <= 0.0 or d > area + 0.3)
@@ -293,7 +526,7 @@ func _update_units(delta: float) -> void:
 				u.path.clear()   # berserk and patrol units stop to fight
 			if in_range:
 				u.facing = (t.pos - u.pos).angle()
-				if u.cooldown <= 0.0 and u.ammo != 0 and u.grab_timer <= 0.0:
+				if u.cooldown <= 0.0 and u.ammo != 0 and u.grab_timer <= 0.0 and u.smash_timer <= 0.0:
 					_fire(u, t)
 					if state != "playing":
 						return
@@ -317,6 +550,18 @@ func _update_units(delta: float) -> void:
 			u.path = map.find_path(u.hex, goal)
 
 
+## The dog barks at enemies: its squad sees them for a while, but everyone nearby hears the dog.
+func _bark(u, delta: float) -> void:
+	u.bark -= delta
+	if u.bark > 0.0:
+		return
+	u.bark = BARK_EVERY
+	_noise(u.pos, 10.0, u.team)
+	for e in units:
+		if e.alive and e.team != u.team and _can_see(u, e):
+			e.revealed[u.team] = REVEAL_TIME
+
+
 func _pick_target(u):
 	var best = null
 	var best_d := INF
@@ -331,18 +576,60 @@ func _pick_target(u):
 
 func _can_see(v, t) -> bool:
 	var d: int = map.distance(v.hex, t.hex)
-	var mult: float = [1.0, 0.75, 0.5][t.posture]
+	var mult: float = 1.0
+	if t.cls == "cat":
+		mult = 0.5
+	elif not t.animal:
+		mult = [1.0, 0.75, 0.5][t.posture]
 	if d > int(v.vision * mult):
 		return false
-	if d > AWARE_RADIUS:
+	if d > AWARE_RADIUS and not v.animal:
 		var ang: float = (t.pos - v.pos).angle()
 		if absf(wrapf(ang - v.facing, -PI, PI)) > VISION_HALF:
 			return false
 	if not map.has_los(v.hex, t.hex):
 		return false
-	if t.posture != Unit.Posture.STAND and d > 1 and map.cover_between(v.hex, t.hex):
+	var low: bool = t.cls == "cat" or (not t.animal and t.posture != Unit.Posture.STAND)
+	if low and d > 1 and map.cover_between(v.hex, t.hex):
 		return false
 	return true
+
+
+func _update_pickups() -> void:
+	for u in units:
+		if not u.alive or u.animal or u.max_ammo < 0 or u.ammo >= u.max_ammo:
+			continue
+		for p in pickups:
+			if p["kind"] == "ammo" and dist_hex(u.pos, map.hex_to_world(p["hex"])) < 0.6:
+				u.ammo = u.max_ammo
+				pickups.erase(p)
+				_log("%s picked up ammo" % _name(u))
+				break
+
+
+func _try_pickup(u) -> void:
+	if u.animal:
+		return
+	for p in pickups:
+		if p["kind"] == "machinegun" and dist_hex(u.pos, map.hex_to_world(p["hex"])) <= 1.1:
+			u.weapon = Classes.MACHINEGUN
+			u.ammo = Classes.MACHINEGUN["ammo"]
+			u.max_ammo = u.ammo
+			pickups.erase(p)
+			_log("%s picked up the machine gun" % _name(u))
+			return
+
+
+func _try_smash(u) -> void:
+	if u.cls != "melee":
+		return
+	for h in map.hexes_in_range(u.hex, 1):
+		if map.tile(h) == HexMap.DOOR:
+			u.path.clear()
+			u.smash_hex = h
+			u.smash_timer = SMASH_TIME
+			_fx(["noise", u.pos, u.team])
+			return
 
 
 # ================= combat =================
@@ -355,9 +642,11 @@ func _fire(u, t) -> void:
 	u.flash = 0.08
 	var d: float = dist_hex(u.pos, t.pos)
 	var chance: float = w["accuracy"] - 0.3 * d / w["range"] + 0.15 * (u.skill - 0.5)
-	if t.posture == Unit.Posture.CROUCH:
+	if t.cls == "cat":
+		chance -= 0.15
+	elif not t.animal and t.posture == Unit.Posture.CROUCH:
 		chance -= 0.1
-	elif t.posture == Unit.Posture.PRONE:
+	elif not t.animal and t.posture == Unit.Posture.PRONE:
 		chance -= 0.2
 	if map.cover_between(u.hex, t.hex):
 		chance -= 0.2
@@ -370,7 +659,7 @@ func _fire(u, t) -> void:
 		var land: Vector2 = t.pos
 		if randf() > chance:
 			land += Vector2.from_angle(randf() * TAU) * randf_range(0.7, 2.0) * HexMap.STEP
-		shots.append({"a": u.pos, "b": land, "t": 0.35, "kind": "grenade"})
+		_fx(["shot", u.pos, land, "grenade"])
 		_explode(land, w["area"], w["damage"], u)
 		return
 
@@ -383,7 +672,7 @@ func _fire(u, t) -> void:
 		var dmg: float = w["damage"]
 		if w["falloff"]:
 			dmg *= clampf(1.25 - d / w["range"], 0.4, 1.0)
-		shots.append({"a": u.pos, "b": t.pos, "t": 0.12, "kind": "hit"})
+		_fx(["shot", u.pos, t.pos, "hit"])
 		_hit(t, dmg, u, true)
 	else:
 		# A miss can hit someone else near the line of fire: friendly fire, or the captive.
@@ -393,7 +682,7 @@ func _fire(u, t) -> void:
 			end = stray.pos
 			if stray.team == u.team:
 				_log("Friendly fire! %s hit %s" % [_name(u), _name(stray)])
-		shots.append({"a": u.pos, "b": end, "t": 0.12, "kind": "miss"})
+		_fx(["shot", u.pos, end, "miss"])
 		if stray != null:
 			_hit(stray, w["damage"], u, false)
 
@@ -430,6 +719,7 @@ func _hit(t, dmg: float, shooter, aimed: bool) -> void:
 	t.hp -= dmg
 	t.hit_flash = 0.2
 	t.grab_timer = 0.0
+	t.smash_timer = 0.0
 	if t.hp <= 0.0:
 		_log("%s killed %s (%s)" % [_name(shooter), _name(t), part])
 		_kill(t, shooter)
@@ -443,8 +733,7 @@ func _kill(t, shooter) -> void:
 	selected.erase(t)
 	if t == captive:
 		var loser: int = shooter.team
-		var who := "You" if loser == PLAYER_TEAM else "The AI"
-		_end_round(1 - loser, "%s killed the captive and lose the round" % who)
+		_end_round(1 - loser, "%s killed the captive and loses the round" % TEAM_NAMES[loser])
 		return
 	if captive.holder == t:
 		captive.holder = null
@@ -452,9 +741,13 @@ func _kill(t, shooter) -> void:
 
 
 func _explode(p: Vector2, radius: float, dmg: float, shooter) -> void:
-	blasts.append({"p": p, "r": radius * HexMap.STEP, "t": 0.5})
-	_noise(p, 18, shooter.team)
+	_fx(["blast", p, radius * HexMap.STEP])
+	_noise(p, 18.0, shooter.team)
 	var c_hex: Vector2i = map.world_to_hex(p)
+	for h in map.hexes_in_range(c_hex, int(ceil(radius))):
+		if map.tile(h) == HexMap.DOOR and dist_hex(p, map.hex_to_world(h)) <= radius:
+			map.smash(h)
+			_log("A blast blew a door open")
 	var victims: Array = units.duplicate()
 	victims.append(captive)
 	for v in victims:
@@ -466,7 +759,9 @@ func _explode(p: Vector2, radius: float, dmg: float, shooter) -> void:
 
 
 func _noise(p: Vector2, radius_hex: float, team: int) -> void:
-	noises.append({"p": p, "t": 1.5, "team": team})
+	if radius_hex <= 0.0:
+		return
+	_fx(["noise", p, team])
 	for v in units:
 		if v.alive and v.team != team and v.target == null and dist_hex(p, v.pos) <= radius_hex:
 			v.facing = (p - v.pos).angle()
@@ -481,6 +776,7 @@ func _update_captive() -> void:
 	if h != null and not h.alive:
 		captive.holder = null
 		h = null
+	captive.hit_flash -= get_process_delta_time()
 	if h != null:
 		var to: Vector2 = h.pos - captive.pos
 		var max_len: float = CHAIN_LEN * HexMap.STEP
@@ -496,10 +792,10 @@ func _check_win() -> void:
 	if time_left <= 0.0:
 		_end_round(defender, "Time ran out: the defenders held")
 		return
-	if _alive_count(attacker_team) == 0:
+	if _alive_humans(attacker_team) == 0:
 		_end_round(defender, "All attackers are dead")
 		return
-	if _alive_count(defender) == 0:
+	if _alive_humans(defender) == 0:
 		_end_round(attacker_team, "All defenders are dead")
 		return
 	var h = captive.holder
@@ -512,36 +808,35 @@ func _end_round(winner: int, reason: String) -> void:
 	if state != "playing":
 		return
 	score[winner] += 1
-	var who := "You win" if winner == PLAYER_TEAM else "The AI wins"
+	last_winner = winner
+	last_reason = reason
 	_log(reason)
-	if score[winner] >= 2:
-		state = "match_over"
-		banner_text = "%s\n%s the match %d : %d\nPress Enter for a new match" % [reason, who, score[0], score[1]]
-	else:
-		state = "round_over"
-		banner_text = "%s\n%s round %d   (You %d : %d AI)\nPress Enter for the next round" % [reason, who, round_num, score[0], score[1]]
+	state = "match_over" if score[winner] >= 2 else "round_over"
 
 
 func _update_fog() -> void:
 	visible_hexes.clear()
 	visible_ids.clear()
 	for u in units:
-		if not u.alive or u.team != PLAYER_TEAM:
+		if not u.alive or u.team != my_team:
 			continue
 		for h in map.hexes_in_range(u.hex, u.vision):
 			if visible_hexes.has(h) or not map.tiles.has(h):
 				continue
-			if map.distance(u.hex, h) > AWARE_RADIUS:
+			if map.distance(u.hex, h) > AWARE_RADIUS and not u.animal:
 				var ang: float = (map.hex_to_world(h) - u.pos).angle()
 				if absf(wrapf(ang - u.facing, -PI, PI)) > VISION_HALF:
 					continue
 			if map.has_los(u.hex, h):
 				visible_hexes[h] = true
 	for e in units:
-		if not e.alive or e.team == PLAYER_TEAM:
+		if not e.alive or e.team == my_team:
+			continue
+		if e.revealed[my_team] > 0.0:
+			visible_ids[e.id] = true
 			continue
 		for v in units:
-			if v.alive and v.team == PLAYER_TEAM and _can_see(v, e):
+			if v.alive and v.team == my_team and _can_see(v, e):
 				visible_ids[e.id] = true
 				break
 
@@ -558,9 +853,194 @@ func _update_effects(delta: float) -> void:
 	blasts = blasts.filter(func(b): return b["t"] > 0.0)
 
 
+# ================= orders =================
+# Every player command goes through issue(): applied directly when we run the game,
+# sent to the host when we are an online client.
+
+func issue(cmd: Dictionary) -> void:
+	if mode == "client":
+		net_order.rpc_id(1, cmd)
+	elif mode == "ai" or mode == "host":
+		apply_order(my_team, cmd)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func net_order(cmd: Dictionary) -> void:
+	if mode == "host":
+		apply_order(1, cmd)
+
+
+func apply_order(team: int, cmd: Dictionary) -> void:
+	var c: String = cmd.get("cmd", "")
+	if c == "next":
+		_next_round()
+		return
+	if state != "playing":
+		return
+	var us := []
+	for id in cmd.get("ids", []):
+		var u = unit_by_id.get(id)
+		if u != null and u.alive and u.team == team:
+			us.append(u)
+	match c:
+		"move":
+			var goal: Vector2i = map.nearest_passable(cmd["hex"])
+			var spots := spread(goal, us.size())
+			for i in us.size():
+				var u = us[i]
+				u.grab_timer = 0.0
+				u.smash_timer = 0.0
+				u.path = map.find_path(u.hex, spots[i])
+				u.patrol_a = u.hex
+				u.patrol_b = spots[i]
+		"posture":
+			for u in us:
+				if not u.animal:
+					u.posture = cmd["v"]
+		"stance":
+			for u in us:
+				u.stance = cmd["v"]
+		"grab":
+			for u in us:
+				start_grab(u)
+		"stop":
+			for u in us:
+				u.path.clear()
+				u.patrol_a = u.hex
+				u.patrol_b = u.hex
+		"pickup":
+			for u in us:
+				_try_pickup(u)
+		"smash":
+			for u in us:
+				_try_smash(u)
+
+
+func _selected_ids() -> Array:
+	var ids := []
+	for u in selected:
+		ids.append(u.id)
+	return ids
+
+
+# ================= online snapshots =================
+
+func _make_snapshot() -> Dictionary:
+	var us := []
+	for u in units:
+		us.append([u.id, u.team, u.cls, u.pos, u.facing, u.hp, u.posture, u.stance, u.alive, u.ammo,
+			u.grab_timer, u.leg_wound, u.flash > 0.0, u.weapon["name"], u.hit_flash > 0.0,
+			u.smash_timer, u.revealed[1] > 0.0])
+	var holder_id: int = -1
+	if captive.holder != null:
+		holder_id = captive.holder.id
+	var picks := []
+	for p in pickups:
+		picks.append([p["kind"], p["hex"]])
+	return {"rid": round_id, "t": time_left, "round": round_num, "score": score, "att": attacker_team,
+		"state": state, "win": last_winner, "why": last_reason, "car": car_hex, "u": us,
+		"cap": [captive.pos, captive.hp, captive.alive, holder_id, captive.hit_flash > 0.0],
+		"pick": picks, "doors": map.smashed, "fx": fx_out, "ev": events}
+
+
+@rpc("authority", "call_remote", "unreliable_ordered")
+func net_state(s: Dictionary) -> void:
+	if mode != "client" or state == "disconnected":
+		return
+	if s["rid"] != round_id:
+		round_id = s["rid"]
+		map.generate()
+		units.clear()
+		unit_by_id.clear()
+		selected.clear()
+		shots.clear()
+		blasts.clear()
+		noises.clear()
+		captive = _make_captive()
+		captive.pos = s["cap"][0]
+		attacker_team = s["att"]
+		_focus_camera()
+	time_left = s["t"]
+	round_num = s["round"]
+	score = s["score"]
+	attacker_team = s["att"]
+	state = s["state"]
+	last_winner = s["win"]
+	last_reason = s["why"]
+	car_hex = s["car"]
+	for row in s["u"]:
+		var u = unit_by_id.get(row[0])
+		if u == null:
+			u = Unit.new()
+			u.id = row[0]
+			u.team = row[1]
+			u.cls = row[2]
+			var c: Dictionary = Classes.CLASSES[u.cls]
+			u.vision = c["vision"]
+			u.max_hp = c["hp"]
+			u.letter = c["letter"]
+			u.animal = c.get("animal", false)
+			u.pos = row[3]
+			unit_by_id[u.id] = u
+			units.append(u)
+		u.net_pos = row[3]
+		u.facing = row[4]
+		u.hp = row[5]
+		u.posture = row[6]
+		u.stance = row[7]
+		u.alive = row[8]
+		u.ammo = row[9]
+		u.grab_timer = row[10]
+		u.leg_wound = row[11]
+		if row[12]:
+			u.flash = 0.08
+		u.weapon = {"name": row[13]}
+		if row[14]:
+			u.hit_flash = 0.15
+		u.smash_timer = row[15]
+		if row[16]:
+			u.revealed[1] = REVEAL_TIME
+		if not u.alive:
+			selected.erase(u)
+	var cap: Array = s["cap"]
+	captive.net_pos = cap[0]
+	captive.hp = cap[1]
+	captive.alive = cap[2]
+	captive.holder = unit_by_id.get(cap[3])
+	if cap[4]:
+		captive.hit_flash = 0.15
+	pickups.clear()
+	for p in s["pick"]:
+		pickups.append({"kind": p[0], "hex": p[1]})
+	for h in s["doors"]:
+		map.smash(h)
+	for f in s["fx"]:
+		_add_fx(f)
+	events = s["ev"]
+
+
+## Online client: glide units toward the host's latest positions.
+func _client_step(delta: float) -> void:
+	var k := minf(1.0, delta * 12.0)
+	var all: Array = units.duplicate()
+	if captive != null:
+		all.append(captive)
+	for u in all:
+		if u.pos.distance_to(u.net_pos) > HexMap.STEP * 3.0:
+			u.pos = u.net_pos
+		else:
+			u.pos = u.pos.lerp(u.net_pos, k)
+		u.hex = map.world_to_hex(u.pos)
+		u.flash -= delta
+		u.hit_flash -= delta
+		u.revealed[1] = maxf(0.0, u.revealed[1] - delta)
+
+
 # ================= input =================
 
 func _unhandled_input(event: InputEvent) -> void:
+	if state == "menu" or state == "waiting":
+		return
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_LEFT:
@@ -572,12 +1052,13 @@ func _unhandled_input(event: InputEvent) -> void:
 				dragging = false
 				drag_now = get_global_mouse_position()
 				_finish_select(mb.shift_pressed)
-		elif mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed:
-			_order_move(unproject(get_global_mouse_position()))
+		elif mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed and not selected.is_empty():
+			var h: Vector2i = map.world_to_hex(unproject(get_global_mouse_position()))
+			issue({"cmd": "move", "ids": _selected_ids(), "hex": h})
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
-			camera.zoom = (camera.zoom * 1.1).clamp(Vector2(0.4, 0.4), Vector2(2.5, 2.5))
+			camera.zoom = (camera.zoom * 1.1).clamp(Vector2(0.5, 0.5), Vector2(3.0, 3.0))
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:
-			camera.zoom = (camera.zoom / 1.1).clamp(Vector2(0.4, 0.4), Vector2(2.5, 2.5))
+			camera.zoom = (camera.zoom / 1.1).clamp(Vector2(0.5, 0.5), Vector2(3.0, 3.0))
 	elif event is InputEventMouseMotion and dragging:
 		drag_now = get_global_mouse_position()
 	elif event is InputEventKey:
@@ -592,10 +1073,10 @@ func _finish_select(add: bool) -> void:
 	var rect := Rect2(drag_start, Vector2.ZERO).expand(drag_now)
 	if rect.size.length() < 8.0:
 		var best = null
-		var best_d: float = 24.0 / camera.zoom.x
+		var best_d: float = 26.0 / camera.zoom.x
 		for u in units:
-			if u.alive and u.team == PLAYER_TEAM:
-				var d: float = (iso(u.pos) - Vector2(0, 12)).distance_to(drag_now)
+			if u.alive and u.team == my_team:
+				var d: float = (iso(u.pos) - Vector2(0, 16)).distance_to(drag_now)
 				if d < best_d:
 					best_d = d
 					best = u
@@ -603,80 +1084,58 @@ func _finish_select(add: bool) -> void:
 			selected.append(best)
 	else:
 		for u in units:
-			if u.alive and u.team == PLAYER_TEAM and rect.has_point(iso(u.pos)) and not selected.has(u):
+			if u.alive and u.team == my_team and rect.has_point(iso(u.pos)) and not selected.has(u):
 				selected.append(u)
 
 
-func _order_move(world_p: Vector2) -> void:
-	if selected.is_empty() or state != "playing":
-		return
-	var goal: Vector2i = map.nearest_passable(map.world_to_hex(world_p))
-	var spots := spread(goal, selected.size())
-	for i in selected.size():
-		var u = selected[i]
-		u.grab_timer = 0.0
-		u.path = map.find_path(u.hex, spots[i])
-		u.patrol_a = u.hex
-		u.patrol_b = spots[i]
-
-
 func _key(k: InputEventKey) -> void:
+	var ids := _selected_ids()
 	match k.keycode:
 		KEY_X:
-			_set_posture(Unit.Posture.STAND)
+			issue({"cmd": "posture", "ids": ids, "v": Unit.Posture.STAND})
 		KEY_C:
-			_set_posture(Unit.Posture.CROUCH)
+			issue({"cmd": "posture", "ids": ids, "v": Unit.Posture.CROUCH})
 		KEY_V:
-			_set_posture(Unit.Posture.PRONE)
+			issue({"cmd": "posture", "ids": ids, "v": Unit.Posture.PRONE})
 		KEY_D:
-			_set_stance(Unit.Stance.DEFEND)
+			issue({"cmd": "stance", "ids": ids, "v": Unit.Stance.DEFEND})
 		KEY_P:
-			_set_stance(Unit.Stance.PATROL)
+			issue({"cmd": "stance", "ids": ids, "v": Unit.Stance.PATROL})
 		KEY_B:
-			_set_stance(Unit.Stance.BERSERK)
+			issue({"cmd": "stance", "ids": ids, "v": Unit.Stance.BERSERK})
 		KEY_G:
-			for u in selected:
-				start_grab(u)
+			issue({"cmd": "grab", "ids": ids})
 		KEY_S:
-			for u in selected:
-				u.path.clear()
-				u.patrol_a = u.hex
-				u.patrol_b = u.hex
+			issue({"cmd": "stop", "ids": ids})
+		KEY_E:
+			issue({"cmd": "pickup", "ids": ids})
+		KEY_F:
+			issue({"cmd": "smash", "ids": ids})
 		KEY_A:
 			if k.ctrl_pressed:
 				selected.clear()
 				for u in units:
-					if u.alive and u.team == PLAYER_TEAM:
+					if u.alive and u.team == my_team:
 						selected.append(u)
-		KEY_1, KEY_2, KEY_3, KEY_4, KEY_5:
-			var cls: String = CLASS_ORDER[k.keycode - KEY_1]
+		KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6:
+			var idx: int = k.keycode - KEY_1
+			var cls: String = ANIMALS[my_team] if idx == 5 else CLASS_ORDER[idx]
 			if not k.shift_pressed:
 				selected.clear()
 			for u in units:
-				if u.alive and u.team == PLAYER_TEAM and u.cls == cls and not selected.has(u):
+				if u.alive and u.team == my_team and u.cls == cls and not selected.has(u):
 					selected.append(u)
 		KEY_F1:
-			fog_enabled = not fog_enabled
+			if mode == "ai":
+				fog_enabled = not fog_enabled
 		KEY_ESCAPE:
-			paused = not paused
+			if mode == "ai" and state == "playing":
+				paused = not paused
 		KEY_ENTER, KEY_KP_ENTER:
-			if state == "round_over":
-				round_num += 1
-				start_round()
-			elif state == "match_over":
-				score = [0, 0]
-				round_num = 1
-				start_round()
-
-
-func _set_posture(p: int) -> void:
-	for u in selected:
-		u.posture = p
-
-
-func _set_stance(s: int) -> void:
-	for u in selected:
-		u.stance = s
+			if state == "disconnected":
+				_back_to_menu()
+			elif state == "round_over" or state == "match_over":
+				issue({"cmd": "next"})
 
 
 func _move_camera(delta: float) -> void:
@@ -694,33 +1153,64 @@ func _move_camera(delta: float) -> void:
 
 # ================= HUD =================
 
+func _them() -> String:
+	return "AI" if mode == "ai" else "Opponent"
+
+
+func _banner() -> String:
+	match state:
+		"waiting":
+			return "" if menu.visible else "Waiting for the host to start..."
+		"disconnected":
+			return "Your opponent left.\nPress Enter for the menu"
+		"round_over", "match_over":
+			var who := "You win" if last_winner == my_team else "%s wins" % _them()
+			var line := "%s round %d   (You %d : %d %s)" % [who, round_num, score[my_team], score[1 - my_team], _them()]
+			if state == "match_over":
+				line = "%s the match %d : %d" % [who, score[my_team], score[1 - my_team]]
+				return "%s\n%s\nPress Enter for a new match" % [last_reason, line]
+			return "%s\n%s\nPress Enter for the next round" % [last_reason, line]
+	return "PAUSED" if paused else ""
+
+
 func _update_hud() -> void:
+	var vp := get_viewport_rect().size
+	if menu.visible:
+		menu.position = (vp - menu.size) / 2.0
+	if state == "menu" or (state == "waiting" and menu.visible):
+		hud_top.text = ""
+		hud_bottom.text = ""
+		banner.text = ""
+		return
+
 	var t: int = int(maxf(time_left, 0.0))
 	var role := "DEFEND: stop the captive escaping until time runs out"
-	if attacker_team == PLAYER_TEAM:
+	if attacker_team == my_team:
 		role = "ATTACK: reach the captive, press G to grab her chain, drag her to the car"
-	hud_top.text = "Round %d    You %d : %d AI    %02d:%02d%s\n%s\n\n%s" % [
-		round_num, score[0], score[1], t / 60, t % 60, "   PAUSED" if paused else "", role, "\n".join(events)]
+	hud_top.text = "Round %d    You %d : %d %s    %02d:%02d    You are %s\n%s\n\n%s" % [
+		round_num, score[my_team], score[1 - my_team], _them(), t / 60, t % 60,
+		TEAM_NAMES[my_team].to_upper(), role, "\n".join(events)]
 
 	var lines := PackedStringArray()
 	for u in selected:
-		var ammo: String = "inf" if u.ammo < 0 else str(u.ammo)
+		var ammo: String = "-" if u.ammo < 0 else str(u.ammo)
 		var extra := ""
 		if u.leg_wound:
 			extra += "  LEG WOUND"
-		if captive.holder == u:
+		if captive != null and captive.holder == u:
 			extra += "  HOLDS CHAIN"
 		if u.grab_timer > 0.0:
 			extra += "  grabbing..."
-		lines.append("%s (%s)  HP %d/%d  ammo %s  %s  %s%s" % [u.cls, u.weapon["name"], int(u.hp), int(u.max_hp),
-			ammo, POSTURE_NAMES[u.posture], STANCE_NAMES[u.stance], extra])
-	lines.append("LMB select / drag box   RMB move   1-5 pick class   Ctrl+A all   X/C/V stand/crouch/prone   " +
-		"D defend  P patrol  B berserk   G grab chain   S stop   Arrows/wheel camera   F1 fog   Esc pause")
+		if u.smash_timer > 0.0:
+			extra += "  smashing..."
+		var posture: String = "" if u.animal else POSTURE_NAMES[u.posture] + "  "
+		lines.append("%s (%s)  HP %d/%d  ammo %s  %s%s%s" % [u.cls, u.weapon["name"], int(u.hp), int(u.max_hp),
+			ammo, posture, STANCE_NAMES[u.stance], extra])
+	lines.append("LMB select/drag   RMB move   1-5 classes, 6 animal   Ctrl+A all   X/C/V stand/crouch/prone   " +
+		"D/P/B defend/patrol/berserk   G grab chain   E pick up gun   F smash door   S stop   Arrows/wheel camera")
 	hud_bottom.text = "\n".join(lines)
-	var vp := get_viewport_rect().size
 	hud_bottom.position = Vector2(12, vp.y - hud_bottom.size.y - 10)
-
-	banner.text = banner_text
+	banner.text = _banner()
 	banner.position = (vp - banner.size) / 2.0
 
 
@@ -733,18 +1223,18 @@ func _lit(h: Vector2i) -> bool:
 func _captive_visible() -> bool:
 	if not fog_enabled or visible_hexes.has(captive.hex):
 		return true
-	return captive.holder != null and captive.holder.team == PLAYER_TEAM
+	return captive.holder != null and captive.holder.team == my_team
 
 
-func _hex_poly(h: Vector2i, lift: float, closed := false) -> PackedVector2Array:
-	var c := map.hex_to_world(h)
-	var pts := PackedVector2Array()
-	for i in 6:
-		var a := deg_to_rad(60.0 * i - 30.0)
-		pts.append(iso(c + Vector2(cos(a), sin(a)) * HexMap.SIZE * 1.01) - Vector2(0, lift))
-	if closed:
-		pts.append(pts[0])
-	return pts
+func _sprite(n: String, p: Vector2, flip := false, mod := Color.WHITE) -> void:
+	var t: Texture2D = tex[n]
+	var a: Vector2 = Anchors.ANCHORS[n]
+	if flip:
+		draw_set_transform(p.round(), 0.0, Vector2(-1, 1))
+		draw_texture(t, -a, mod)
+		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+	else:
+		draw_texture(t, (p - a).round(), mod)
 
 
 func _ellipse(c: Vector2, rx: float, ry: float, closed := false) -> PackedVector2Array:
@@ -758,43 +1248,49 @@ func _ellipse(c: Vector2, rx: float, ry: float, closed := false) -> PackedVector
 
 
 func _draw() -> void:
-	var font := ThemeDB.fallback_font
-
-	# 1. Floor.
+	# 1. Ground.
 	for h in map.tiles:
-		if map.tiles[h] != HexMap.FLOOR:
-			continue
-		var shade := float(absi(h.x * 7 + h.y * 13) % 5) * 0.03
-		var col := Color(0.42, 0.38, 0.30).darkened(shade)
-		if not _lit(h):
-			col = col.darkened(0.62)
-		draw_colored_polygon(_hex_poly(h, 0.0), col)
-		draw_polyline(_hex_poly(h, 0.0, true), Color(0, 0, 0, 0.22), 1.0)
+		var t: int = map.tiles[h]
+		if t == HexMap.FLOOR or t == HexMap.RUBBLE:
+			var n := "rubble" if t == HexMap.RUBBLE else "floor_%d" % (absi(h.x * 7 + h.y * 13) % 4)
+			_sprite(n, iso(map.hex_to_world(h)), false, Color.WHITE if _lit(h) else FOG_TINT)
+	if captive == null:
+		return
 
-	# Car spot and captive's home.
-	draw_colored_polygon(_hex_poly(car_hex, 0.0), Color(0.2, 0.7, 0.7, 0.35))
-
-	# Vision cones of selected units.
+	# Car hex glow and vision cones of selected units.
+	var car_p := iso(map.hex_to_world(car_hex))
+	draw_colored_polygon(_ellipse(car_p, 30, 18), Color(0.2, 0.8, 0.8, 0.18))
 	for u in selected:
 		var pts := PackedVector2Array([iso(u.pos)])
-		for i in 13:
-			var a: float = u.facing - VISION_HALF + i * (2.0 * VISION_HALF / 12.0)
-			pts.append(iso(u.pos + Vector2.from_angle(a) * u.vision * HexMap.STEP))
-		draw_colored_polygon(pts, Color(1, 1, 0.6, 0.07))
+		if u.animal:
+			pts = _ellipse(iso(u.pos), u.vision * HexMap.STEP, u.vision * HexMap.STEP * HexMap.ISO)
+		else:
+			for i in 13:
+				var a: float = u.facing - VISION_HALF + i * (2.0 * VISION_HALF / 12.0)
+				pts.append(iso(u.pos + Vector2.from_angle(a) * u.vision * HexMap.STEP))
+		draw_colored_polygon(pts, Color(1, 1, 0.6, 0.06))
 
-	# 2. Back to front, row by row: walls and cover, then the people standing in that row.
+	# 2. Back to front, row by row: walls, crates and doors, then what stands in that row.
 	var by_row := {}
 	for u in units:
-		_add_row(by_row, u)
-	_add_row(by_row, captive)
+		_add_row(by_row, u.hex.y, u)
+	_add_row(by_row, captive.hex.y, captive)
+	for p in pickups:
+		_add_row(by_row, p["hex"].y, p)
 	for r in range(0, HexMap.HEIGHT):
 		for h in map.rows.get(r, []):
-			if map.tiles[h] != HexMap.FLOOR:
-				_draw_block(h)
+			var t: int = map.tiles[h]
+			if t == HexMap.WALL or t == HexMap.COVER or t == HexMap.DOOR:
+				var n: String = "wall" if t == HexMap.WALL else ("crate" if t == HexMap.COVER else "door")
+				_sprite(n, iso(map.hex_to_world(h)), false, Color.WHITE if _lit(h) else FOG_TINT)
 		if car_hex.y == r:
-			_draw_car(font)
+			_sprite("car", car_p)
 		for e in by_row.get(r, []):
-			_draw_unit(e, font)
+			if e is Dictionary:
+				if _lit(e["hex"]):
+					_sprite(e["kind"], iso(map.hex_to_world(e["hex"])))
+			else:
+				_draw_unit(e)
 
 	# 3. Effects.
 	for s in shots:
@@ -807,13 +1303,13 @@ func _draw() -> void:
 			col = Color(1, 0.55, 0.1, 0.9)
 		elif s["kind"] == "miss":
 			col = Color(1, 1, 1, 0.5)
-		draw_line(iso(a) - Vector2(0, 14), iso(b) - Vector2(0, 12), col, 1.5)
+		draw_line(iso(a) - Vector2(0, 22), iso(b) - Vector2(0, 18), col, 1.5)
 	for bl in blasts:
 		var k: float = 1.0 - bl["t"] / 0.5
 		var r: float = bl["r"] * (0.4 + 0.6 * k)
-		draw_colored_polygon(_ellipse(iso(bl["p"]), r, r * HexMap.ISO), Color(1, 0.5, 0.1, 0.5 * (1.0 - k)))
+		draw_colored_polygon(_ellipse(iso(bl["p"]), r, r * HexMap.ISO), Color(1, 0.5, 0.1, 0.55 * (1.0 - k)))
 	for n in noises:
-		if n["team"] == PLAYER_TEAM:
+		if n["team"] == my_team:
 			continue
 		var k: float = 1.0 - n["t"] / 1.5
 		var r: float = 10.0 + 30.0 * k
@@ -826,85 +1322,70 @@ func _draw() -> void:
 		draw_rect(rect, Color(1, 1, 0.3, 0.8), false, 1.0)
 
 
-func _add_row(by_row: Dictionary, e) -> void:
-	var r: int = e.hex.y
+func _add_row(by_row: Dictionary, r: int, e) -> void:
 	if not by_row.has(r):
 		by_row[r] = []
 	by_row[r].append(e)
 
 
-func _draw_block(h: Vector2i) -> void:
-	var t: int = map.tiles[h]
-	var hgt: float = WALL_H if t == HexMap.WALL else COVER_H
-	var base := Color(0.55, 0.52, 0.48) if t == HexMap.WALL else Color(0.58, 0.40, 0.22)
-	if not _lit(h):
-		base = base.darkened(0.6)
-	var b := _hex_poly(h, 0.0)
-	var top := _hex_poly(h, hgt)
-	var shades := [0.45, 0.3, 0.2, 0.4]
-	for i in 4:
-		var face := PackedVector2Array([b[i], b[i + 1], top[i + 1], top[i]])
-		draw_colored_polygon(face, base.darkened(shades[i]))
-	draw_colored_polygon(top, base)
-	draw_polyline(_hex_poly(h, hgt, true), base.darkened(0.45), 1.0)
+func _unit_sprite(u) -> String:
+	if u == captive:
+		return "captive"
+	if u.animal:
+		return u.cls
+	var posture: String = POSTURE_SPRITES[u.posture]
+	if not u.alive:
+		posture = "prone"
+	return "%s_%d_%s" % [u.cls, u.team, posture]
 
 
-func _draw_car(font: Font) -> void:
-	var p := iso(map.hex_to_world(car_hex))
-	draw_colored_polygon(_ellipse(p + Vector2(0, 2), 26, 9), Color(0, 0, 0, 0.35))
-	draw_rect(Rect2(p.x - 24, p.y - 20, 48, 14), Color(0.25, 0.55, 0.55))
-	draw_rect(Rect2(p.x - 13, p.y - 29, 26, 10), Color(0.2, 0.45, 0.45))
-	draw_circle(p + Vector2(-14, -5), 5, Color(0.1, 0.1, 0.1))
-	draw_circle(p + Vector2(14, -5), 5, Color(0.1, 0.1, 0.1))
-	draw_string(font, p + Vector2(-13, -34), "CAR", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color.WHITE)
-
-
-func _draw_unit(u, font: Font) -> void:
+func _draw_unit(u) -> void:
 	var p := iso(u.pos)
-	var is_enemy: bool = u.team >= 0 and u.team != PLAYER_TEAM
+	var is_enemy: bool = u.team >= 0 and u.team != my_team
 	if u == captive:
 		if not _captive_visible():
 			return
 	elif is_enemy and u.alive and fog_enabled and not visible_ids.has(u.id):
 		return
 
+	var flip: bool = cos(u.facing) < 0.0
 	if not u.alive:
 		if not is_enemy or _lit(u.hex):
-			draw_colored_polygon(_ellipse(p, 13, 5), Color(0.35, 0.05, 0.05, 0.8))
+			_sprite("blood", p)
+			_sprite(_unit_sprite(u), p, flip, Color(0.45, 0.38, 0.36))
 		return
 
 	var col: Color = TEAM_COLORS[u.team] if u.team >= 0 else Color(0.95, 0.9, 0.75)
-	if u.hit_flash > 0.0:
-		col = Color.WHITE
-	draw_colored_polygon(_ellipse(p, 11, 5), Color(0, 0, 0, 0.35))
+	draw_colored_polygon(_ellipse(p, 12, 5), Color(0, 0, 0, 0.35))
+	draw_polyline(_ellipse(p, 12, 5, true), Color(col, 0.7), 1.5)
 	if selected.has(u):
-		draw_polyline(_ellipse(p, 16, 8, true), Color(1, 1, 0.3), 2.0)
+		draw_polyline(_ellipse(p, 17, 8, true), Color(1, 1, 0.3), 2.0)
 
-	var hgt: float = [24.0, 15.0, 7.0][u.posture]
-	if u.posture == Unit.Posture.PRONE:
-		draw_colored_polygon(_ellipse(p - Vector2(0, 4), 13, 5), col)
-		draw_circle(p + Vector2(11, -6), 4.5, col)
+	var mod := Color(1, 0.45, 0.45) if u.hit_flash > 0.0 else Color.WHITE
+	_sprite(_unit_sprite(u), p, flip, mod)
+
+	var hgt: float = 26.0
+	if u.animal:
+		hgt = 16.0
+	elif u != captive:
+		hgt = [42.0, 34.0, 12.0][u.posture]
 	else:
-		draw_rect(Rect2(p.x - 6, p.y - hgt, 12, hgt), col)
-		draw_circle(p - Vector2(0, hgt + 5), 5.5, col)
-	draw_string(font, p + Vector2(-4, -hgt * 0.35), u.letter, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color.BLACK)
-
-	# Facing tick and muzzle flash.
-	var chest := p - Vector2(0, hgt * 0.6)
-	var face_dir := iso(Vector2.from_angle(u.facing))
-	draw_line(chest, chest + face_dir * 14.0, col.lightened(0.4), 2.0)
+		hgt = 42.0
 	if u.flash > 0.0:
-		draw_circle(chest + face_dir * 17.0, 4.0, Color(1, 0.9, 0.3))
+		var side := -1.0 if flip else 1.0
+		draw_circle(p + Vector2(side * 18.0, -hgt * 0.5), 3.5, Color(1, 0.9, 0.3))
 
-	# Health bar.
-	var y := p.y - hgt - 17.0
+	# Health and progress bars.
+	var y := p.y - hgt - 10.0
 	draw_rect(Rect2(p.x - 11, y, 22, 3), Color(0, 0, 0, 0.7))
 	draw_rect(Rect2(p.x - 11, y, 22.0 * clampf(u.hp / u.max_hp, 0.0, 1.0), 3), Color(0.3, 0.9, 0.3))
 	if u.leg_wound:
-		draw_circle(p + Vector2(7, -2), 2.5, Color.RED)
+		draw_circle(p + Vector2(9, -3), 2.5, Color.RED)
 	if u.grab_timer > 0.0:
 		draw_rect(Rect2(p.x - 11, y - 5, 22.0 * (1.0 - u.grab_timer / GRAB_TIME), 3), Color(1, 0.6, 0.1))
+	if u.smash_timer > 0.0:
+		draw_rect(Rect2(p.x - 11, y - 5, 22.0 * (1.0 - u.smash_timer / SMASH_TIME), 3), Color(0.9, 0.9, 0.9))
 
 	# The chain.
 	if u == captive and u.holder != null:
-		draw_line(p - Vector2(0, 10), iso(u.holder.pos) - Vector2(0, 12), Color(0.75, 0.75, 0.75), 1.5)
+		draw_line(p - Vector2(0, 24), iso(u.holder.pos) - Vector2(0, 22), Color(0.75, 0.75, 0.78), 1.5)

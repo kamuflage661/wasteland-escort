@@ -5,7 +5,9 @@ extends RefCounted
 
 const FLOOR := 0
 const WALL := 1
-const COVER := 2   # low cover: crates, sandbags. Blocks movement; hides crouching/prone units.
+const COVER := 2   # low cover: crates. Blocks movement; hides crouching/prone units.
+const DOOR := 3    # closed door: blocks movement and sight until a melee unit or a blast smashes it
+const RUBBLE := 4  # a smashed door: walkable
 
 const SIZE := 32.0
 const ISO := 0.6
@@ -22,6 +24,7 @@ var rows := {}        # r -> Array of hexes in that row, left to right (for draw
 var astar := AStar2D.new()
 var ids := {}         # Vector2i -> astar id
 var id_to_hex := []
+var smashed := []     # door hexes smashed this round
 
 
 # ---------- coordinates ----------
@@ -92,11 +95,29 @@ func tile(h: Vector2i) -> int:
 
 
 func is_passable(h: Vector2i) -> bool:
-	return tile(h) == FLOOR
+	var t := tile(h)
+	return t == FLOOR or t == RUBBLE
 
 
 func blocks_sight(h: Vector2i) -> bool:
-	return tile(h) == WALL
+	var t := tile(h)
+	return t == WALL or t == DOOR
+
+
+## Turn a door into rubble and open it for pathfinding.
+func smash(h: Vector2i) -> void:
+	if tile(h) != DOOR:
+		return
+	tiles[h] = RUBBLE
+	smashed.append(h)
+	var id := id_to_hex.size()
+	ids[h] = id
+	id_to_hex.append(h)
+	astar.add_point(id, hex_to_world(h))
+	for d in DIRS:
+		var n: Vector2i = h + d
+		if ids.has(n):
+			astar.connect_points(id, ids[n])
 
 
 func has_los(a: Vector2i, b: Vector2i) -> bool:
@@ -142,6 +163,7 @@ func find_path(from: Vector2i, to: Vector2i) -> Array:
 
 func generate() -> void:
 	tiles.clear()
+	smashed.clear()
 	for row in HEIGHT:
 		for col in WIDTH:
 			var edge := col == 0 or row == 0 or col == WIDTH - 1 or row == HEIGHT - 1
@@ -153,6 +175,10 @@ func generate() -> void:
 	_building(8, 2, 13, 6, [Vector2i(10, 6), Vector2i(13, 4)])
 	_building(8, 16, 14, 21, [Vector2i(11, 16), Vector2i(8, 18), Vector2i(14, 19)])
 	_building(16, 9, 19, 13, [Vector2i(16, 11), Vector2i(19, 12), Vector2i(17, 9), Vector2i(18, 13)])
+
+	# Closed doors: only melee or explosives get through.
+	for c in [Vector2i(29, 10), Vector2i(25, 15), Vector2i(13, 4), Vector2i(8, 18)]:
+		_set_offset(c, DOOR)
 
 	# Ruined wall pieces.
 	for c in [Vector2i(5, 8), Vector2i(5, 9), Vector2i(5, 10), Vector2i(24, 2), Vector2i(25, 2),

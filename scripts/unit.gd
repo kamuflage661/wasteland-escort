@@ -19,6 +19,13 @@ var vision := 8          # in hexes
 var skill := 0.5         # 0..1, raises hit chance and aimed (head) shots
 var weapon := {}
 var ammo := -1           # -1 = unlimited
+var max_ammo := -1
+var animal := false
+var smash_timer := 0.0
+var smash_hex := Vector2i.ZERO
+var bark := 0.0
+var revealed := [0.0, 0.0]   # seconds each team can still see this unit (dog barks)
+var net_pos := Vector2.ZERO  # online client: latest position from the host
 var cooldown := 0.0
 var posture := Posture.STAND
 var stance := Stance.DEFEND

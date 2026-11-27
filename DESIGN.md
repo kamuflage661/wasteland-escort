@@ -109,3 +109,14 @@ The first playable version is one map, two squads of the 5 classes, and the esco
 - [ ] What heavy weapons are on the map, and where?
 - [ ] Story: Dick's anarchist collapse, the loss-of-care idea, or a blend?
 - [ ] Risk: online play is step 6, but it is hard to add late. Write the game from step 2 so the host runs the simulation.
+
+## Decisions made in the build (Nov 28, 2026)
+
+These answer some open questions above; change them if you disagree.
+
+- **Dog and cat:** the dog stays with Blue and the cat with Red when roles swap. The dog barks at enemies it sees, revealing them to its squad for 3 s while giving away its own position; it bites hard. The cat is hard to spot, silent and far-sighted, but barely fights.
+- **Grab chain:** takes 2.5 s; moving or being hit cancels it. The chain holder moves at 75% speed and can still fight.
+- **Car:** visible to both sides.
+- **Heavy weapon:** one machine gun at a random spot each round; any human picks it up with E.
+- **Doors:** four closed doors on the map. Melee smashes one in 2 s; grenades blow them open.
+- **Online:** host-and-join over UDP port 7777, built in from the start; the host runs the simulation.
