@@ -95,7 +95,7 @@ func _ready() -> void:
 	map.generate()
 	ai = SquadAI.new(self, 1)
 	camera = Camera2D.new()
-	camera.zoom = Vector2(1.4, 1.4)
+	camera.zoom = Vector2(1.3, 1.3)
 	add_child(camera)
 	camera.make_current()
 	camera.position = iso(map.hex_to_world(_oh(Vector2i(17, 12))))
@@ -462,6 +462,7 @@ func _process(delta: float) -> void:
 			fog_timer = 0.15
 			_update_fog()
 		_update_effects(delta)
+		_animate(delta)
 	if mode == "host" and state != "waiting" and state != "disconnected":
 		snap_timer -= delta
 		if snap_timer <= 0.0:
@@ -839,6 +840,21 @@ func _update_fog() -> void:
 			if v.alive and v.team == my_team and _can_see(v, e):
 				visible_ids[e.id] = true
 				break
+
+
+## Walk cycles: a unit that moved since last frame steps through 4 walk frames.
+func _animate(delta: float) -> void:
+	var all: Array = units.duplicate()
+	if captive != null:
+		all.append(captive)
+	for u in all:
+		var step: Vector2 = u.pos - u.last_pos
+		u.moving = u.alive and step.length() > 0.05
+		if u.moving:
+			u.anim += delta * 8.0
+			if u == captive:
+				u.facing = step.angle()
+		u.last_pos = u.pos
 
 
 func _update_effects(delta: float) -> void:
@@ -1281,7 +1297,11 @@ func _draw() -> void:
 		for h in map.rows.get(r, []):
 			var t: int = map.tiles[h]
 			if t == HexMap.WALL or t == HexMap.COVER or t == HexMap.DOOR:
-				var n: String = "wall" if t == HexMap.WALL else ("crate" if t == HexMap.COVER else "door")
+				var n := "wall"
+				if t == HexMap.DOOR:
+					n = "door"
+				elif t == HexMap.COVER:
+					n = "barrel" if absi(h.x * 5 + h.y * 3) % 3 == 0 else "crate"
 				_sprite(n, iso(map.hex_to_world(h)), false, Color.WHITE if _lit(h) else FOG_TINT)
 		if car_hex.y == r:
 			_sprite("car", car_p)
@@ -1303,7 +1323,7 @@ func _draw() -> void:
 			col = Color(1, 0.55, 0.1, 0.9)
 		elif s["kind"] == "miss":
 			col = Color(1, 1, 1, 0.5)
-		draw_line(iso(a) - Vector2(0, 22), iso(b) - Vector2(0, 18), col, 1.5)
+		draw_line(iso(a) - Vector2(0, 26), iso(b) - Vector2(0, 22), col, 1.5)
 	for bl in blasts:
 		var k: float = 1.0 - bl["t"] / 0.5
 		var r: float = bl["r"] * (0.4 + 0.6 * k)
@@ -1328,15 +1348,27 @@ func _add_row(by_row: Dictionary, r: int, e) -> void:
 	by_row[r].append(e)
 
 
+## Sprite k faces angle k * 45 degrees; 0 = screen right, 2 = toward the viewer.
+func _dir(facing: float) -> int:
+	return int(round(wrapf(facing, 0.0, TAU) / (PI / 4.0))) % 8
+
+
+func _walk_pose(u) -> String:
+	return "walk%d" % (int(u.anim) % 4) if u.moving else "stand"
+
+
 func _unit_sprite(u) -> String:
+	var d := _dir(u.facing)
 	if u == captive:
-		return "captive"
+		return "captive_%s_%d" % [_walk_pose(u), d]
 	if u.animal:
-		return u.cls
-	var posture: String = POSTURE_SPRITES[u.posture]
+		return "%s_%d" % [u.cls, d]
+	var pose: String = POSTURE_SPRITES[u.posture]
 	if not u.alive:
-		posture = "prone"
-	return "%s_%d_%s" % [u.cls, u.team, posture]
+		pose = "prone"
+	elif u.posture == Unit.Posture.STAND:
+		pose = _walk_pose(u)
+	return "%s_%d_%s_%d" % [u.cls, u.team, pose, d]
 
 
 func _draw_unit(u) -> void:
@@ -1348,11 +1380,10 @@ func _draw_unit(u) -> void:
 	elif is_enemy and u.alive and fog_enabled and not visible_ids.has(u.id):
 		return
 
-	var flip: bool = cos(u.facing) < 0.0
 	if not u.alive:
 		if not is_enemy or _lit(u.hex):
 			_sprite("blood", p)
-			_sprite(_unit_sprite(u), p, flip, Color(0.45, 0.38, 0.36))
+			_sprite(_unit_sprite(u), p, false, Color(0.45, 0.38, 0.36))
 		return
 
 	var col: Color = TEAM_COLORS[u.team] if u.team >= 0 else Color(0.95, 0.9, 0.75)
@@ -1362,18 +1393,16 @@ func _draw_unit(u) -> void:
 		draw_polyline(_ellipse(p, 17, 8, true), Color(1, 1, 0.3), 2.0)
 
 	var mod := Color(1, 0.45, 0.45) if u.hit_flash > 0.0 else Color.WHITE
-	_sprite(_unit_sprite(u), p, flip, mod)
+	_sprite(_unit_sprite(u), p, false, mod)
 
-	var hgt: float = 26.0
+	var hgt: float = 52.0
 	if u.animal:
-		hgt = 16.0
+		hgt = 24.0
 	elif u != captive:
-		hgt = [42.0, 34.0, 12.0][u.posture]
-	else:
-		hgt = 42.0
+		hgt = [54.0, 44.0, 16.0][u.posture]
 	if u.flash > 0.0:
-		var side := -1.0 if flip else 1.0
-		draw_circle(p + Vector2(side * 18.0, -hgt * 0.5), 3.5, Color(1, 0.9, 0.3))
+		var muzzle: Vector2 = p + iso(Vector2.from_angle(u.facing)) * 22.0 - Vector2(0, hgt * 0.42)
+		draw_circle(muzzle, 3.5, Color(1, 0.9, 0.3))
 
 	# Health and progress bars.
 	var y := p.y - hgt - 10.0
@@ -1388,4 +1417,4 @@ func _draw_unit(u) -> void:
 
 	# The chain.
 	if u == captive and u.holder != null:
-		draw_line(p - Vector2(0, 24), iso(u.holder.pos) - Vector2(0, 22), Color(0.75, 0.75, 0.78), 1.5)
+		draw_line(p - Vector2(0, 20), iso(u.holder.pos) - Vector2(0, 18), Color(0.75, 0.75, 0.78), 1.5)

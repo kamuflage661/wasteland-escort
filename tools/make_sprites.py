@@ -8,10 +8,12 @@ the anchor written in assets/anchors.json, which the game reads.
 import math
 import os
 import random
+import sys
 
 import numpy as np
 from PIL import Image, ImageDraw
 
+sys.path.insert(0, os.path.dirname(__file__))
 OUT = os.path.join(os.path.dirname(__file__), "..", "assets")
 os.makedirs(OUT, exist_ok=True)
 random.seed(7)
@@ -344,14 +346,10 @@ prism("wall", 26, (150, 140, 126), (126, 118, 108), bricks)
 prism("crate", 12, WOOD, (150, 108, 66), planks)
 prism("door", 26, (150, 140, 126), (126, 118, 108), door_face)
 
-for team in (0, 1):
-    for cls in ("melee", "shotgun", "pistol", "explosives", "rifle"):
-        for posture in ("stand", "crouch", "prone"):
-            save(human(cls, team, posture), "%s_%d_%s" % (cls, team, posture), (16, 46))
-save(human("captive", -1, "stand"), "captive", (16, 46))
-save(dog(), "dog", (17, 25))
-save(cat(), "cat", (14, 21))
-car()
+import make_units  # noqa: E402  (voxel-rendered units, animals, car, barrel)
+
+print("rendering voxel sprites...")
+make_units.build(save, OUT)
 ammo_box()
 machine_gun()
 blood()
