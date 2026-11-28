@@ -45,6 +45,7 @@ const GUN_SPOTS := [Vector2i(11, 3), Vector2i(17, 11), Vector2i(12, 18), Vector2
 
 var map: HexMap
 var ai
+var ai_blue                       # test mode only: the AI also plays Blue
 var mode := "menu"               # menu, ai, host, client
 var my_team := 0
 var state := "menu"              # menu, waiting, playing, round_over, match_over, disconnected
@@ -122,6 +123,14 @@ func _ready() -> void:
 	multiplayer.connected_to_server.connect(_on_connected)
 	multiplayer.connection_failed.connect(_on_connection_failed)
 	multiplayer.server_disconnected.connect(_on_server_disconnected)
+	# Testing: "godot -- --vs-ai" starts a match at once; add "--ai-both" to let the AI play Blue too.
+	var args := OS.get_cmdline_user_args()
+	if args.has("--nofog"):
+		fog_enabled = false
+	if args.has("--vs-ai") or args.has("--ai-both"):
+		if args.has("--ai-both"):
+			ai_blue = SquadAI.new(self, 0)
+		_start_ai()
 
 
 func _make_label(size: int) -> Label:
@@ -383,7 +392,32 @@ func _announce_round() -> void:
 
 
 ## Local audio that depends on the game state: round results, the hurry-up call, footsteps.
+var _test_wait := 0.0
+var _shot_clock := 0.0
+
+
+## Testing: "-- --shot <seconds> <file.png>" saves a screenshot after that many seconds, then quits.
+func _test_screenshot(delta: float) -> void:
+	var args := OS.get_cmdline_user_args()
+	var i := args.find("--shot")
+	if i < 0 or i + 2 >= args.size():
+		return
+	_shot_clock += delta
+	if args.has("--follow") and captive != null:
+		camera.position = iso(captive.pos)
+	if _shot_clock >= float(args[i + 1]):
+		get_viewport().get_texture().get_image().save_png(args[i + 2])
+		get_tree().quit()
+
+
 func _audio_step(delta: float) -> void:
+	if ai_blue != null and (state == "round_over" or state == "match_over"):
+		_test_wait += delta
+		if _test_wait > 3.0:
+			_test_wait = 0.0
+			if state == "match_over":
+				print("MATCH OVER  Blue %d : %d Red" % [score[0], score[1]])
+			_next_round()
 	voice_cooldown -= delta
 	if state != prev_state:
 		if (state == "round_over" or state == "match_over") and prev_state == "playing":
@@ -445,6 +479,8 @@ func start_round() -> void:
 	last_reason = ""
 	if mode == "ai":
 		ai.reset()
+		if ai_blue != null:
+			ai_blue.reset()
 	_log("Round %d: %s attacks, %s defends." % [round_num, TEAM_NAMES[attacker_team], TEAM_NAMES[defender_team]])
 	_announce_round()
 	_update_fog()
@@ -546,6 +582,8 @@ func _name(u) -> String:
 
 
 func _log(text: String) -> void:
+	if ai_blue != null:
+		print("[%05.1f] %s" % [MATCH_TIME - time_left, text])
 	events.append(text)
 	while events.size() > 6:
 		events.remove_at(0)
@@ -616,6 +654,8 @@ func _process(delta: float) -> void:
 		_update_pickups()
 		if mode == "ai":
 			ai.update(delta)
+			if ai_blue != null:
+				ai_blue.update(delta)
 		_check_win()
 	elif mode == "client":
 		_client_step(delta)
@@ -633,6 +673,7 @@ func _process(delta: float) -> void:
 			net_state.rpc(_make_snapshot())
 			fx_out = []
 	_audio_step(delta)
+	_test_screenshot(delta)
 	_update_hud()
 	queue_redraw()
 
@@ -682,7 +723,7 @@ func _update_units(delta: float) -> void:
 				_bark(u, delta)
 			var d: float = dist_hex(u.pos, t.pos)
 			var area: float = w["area"]
-			in_range = d <= w["range"] and (area <= 0.0 or d > area + 0.3)
+			in_range = d <= w["range"] and (area <= 0.0 or (d > area + 0.3 and _blast_is_safe(u, t, area)))
 			if u.stance == Unit.Stance.BERSERK and not in_range:
 				u.repath -= delta
 				if u.repath <= 0.0:
@@ -714,6 +755,17 @@ func _update_units(delta: float) -> void:
 			if map.distance(u.hex, u.patrol_b) < map.distance(u.hex, u.patrol_a):
 				goal = u.patrol_a
 			u.path = map.find_path(u.hex, goal)
+
+
+## Grenadiers hold fire when the captive or a squadmate stands inside the blast.
+func _blast_is_safe(u, t, area: float) -> bool:
+	var reach := area + 0.6
+	if captive.alive and dist_hex(captive.pos, t.pos) <= reach:
+		return false
+	for f in units:
+		if f.alive and f != u and f.team == u.team and dist_hex(f.pos, t.pos) <= reach:
+			return false
+	return true
 
 
 ## The dog barks at enemies: its squad sees them for a while, but everyone nearby hears the dog.
@@ -872,7 +924,7 @@ func _stray_victim(u, t):
 			continue
 		var along: Vector2 = Geometry2D.get_closest_point_to_segment(c.pos, u.pos, t.pos)
 		if along.distance_to(c.pos) < HexMap.STEP * 0.35 and along.distance_to(u.pos) > HexMap.STEP * 0.5:
-			if randf() < 0.5:
+			if randf() < 0.25:
 				return c
 	return null
 
@@ -1466,10 +1518,14 @@ func _draw() -> void:
 	# 1. Ground.
 	for h in map.tiles:
 		var t: int = map.tiles[h]
-		if t == HexMap.FLOOR or t == HexMap.RUBBLE:
+		if t == HexMap.FLOOR or t == HexMap.RUBBLE or t == HexMap.COVER:
 			var n := "rubble" if t == HexMap.RUBBLE else "floor_%d" % (absi(h.x * 7 + h.y * 13) % 4)
 			_sprite(n, iso(map.hex_to_world(h)), false, Color.WHITE if _lit(h) else FOG_TINT)
 	if captive == null:
+		# Menu or waiting: just the map, no units.
+		for r in range(0, HexMap.HEIGHT):
+			for h in map.rows.get(r, []):
+				_draw_block(h)
 		return
 
 	# Car hex glow and vision cones of selected units.
@@ -1494,14 +1550,7 @@ func _draw() -> void:
 		_add_row(by_row, p["hex"].y, p)
 	for r in range(0, HexMap.HEIGHT):
 		for h in map.rows.get(r, []):
-			var t: int = map.tiles[h]
-			if t == HexMap.WALL or t == HexMap.COVER or t == HexMap.DOOR:
-				var n := "wall"
-				if t == HexMap.DOOR:
-					n = "door"
-				elif t == HexMap.COVER:
-					n = "barrel" if absi(h.x * 5 + h.y * 3) % 3 == 0 else "crate"
-				_sprite(n, iso(map.hex_to_world(h)), false, Color.WHITE if _lit(h) else FOG_TINT)
+			_draw_block(h)
 		if car_hex.y == r:
 			_sprite("car", car_p)
 		for e in by_row.get(r, []):
@@ -1539,6 +1588,18 @@ func _draw() -> void:
 		var rect := Rect2(drag_start, Vector2.ZERO).expand(drag_now)
 		draw_rect(rect, Color(1, 1, 0.3, 0.12))
 		draw_rect(rect, Color(1, 1, 0.3, 0.8), false, 1.0)
+
+
+func _draw_block(h: Vector2i) -> void:
+	var t: int = map.tiles[h]
+	if t != HexMap.WALL and t != HexMap.COVER and t != HexMap.DOOR:
+		return
+	var n := "wall"
+	if t == HexMap.DOOR:
+		n = "door"
+	elif t == HexMap.COVER:
+		n = "barrel" if absi(h.x * 5 + h.y * 3) % 3 == 0 else "crate"
+	_sprite(n, iso(map.hex_to_world(h)), false, Color.WHITE if _lit(h) else FOG_TINT)
 
 
 func _add_row(by_row: Dictionary, r: int, e) -> void:

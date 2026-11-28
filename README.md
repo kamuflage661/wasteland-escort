@@ -4,9 +4,13 @@ A real-time tactical game in isometric pixel art. Two 5-person squads, plus a do
 
 The design is in [DESIGN.md](DESIGN.md).
 
-![Preview](docs/preview.png)
+![Screenshot](docs/screenshot.png)
 
-## Run it
+## Play it
+
+Ready-to-run builds (no install, no Godot needed): download `WastelandEscort-Windows.zip` or `WastelandEscort-Linux.zip`, unzip, and run. To build them yourself, open the project in Godot 4.3, install the export templates (Editor > Manage Export Templates), then Project > Export.
+
+## Run from source
 
 1. Install Godot 4.3 or newer (the standard version, not .NET) from godotengine.org.
 2. Open Godot, click **Import**, and select `project.godot` in this folder. The first import takes a few seconds while Godot imports the sprites.
@@ -56,6 +60,10 @@ The design is in [DESIGN.md](DESIGN.md).
 | F1, Esc | Fog of war on/off, pause (vs AI only) |
 
 **Stances:** *Defend* holds position and shoots. *Patrol* walks back and forth along the last move order. *Berserk* chases any enemy it sees.
+
+## Testing
+
+`godot --path . -- --ai-both` runs a match with the AI playing both sides; add `--nofog`, or `--shot 10 out.png` to save a screenshot after 10 seconds. Run it headless (`--headless --fixed-fps 30`) to fast-forward and print the event log.
 
 ## Project layout
 
