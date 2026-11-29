@@ -6,6 +6,10 @@ The design is in [DESIGN.md](DESIGN.md).
 
 ![Screenshot](docs/screenshot.png)
 
+## OpenRA version
+
+There is also an experimental OpenRA (Red Alert) map with the same escort mode in [openra/](openra/README.md).
+
 ## Play it
 
 Ready-to-run builds (no install, no Godot needed): download `WastelandEscort-Windows.zip` or `WastelandEscort-Linux.zip`, unzip, and run. To build them yourself, open the project in Godot 4.3, install the export templates (Editor > Manage Export Templates), then Project > Export.

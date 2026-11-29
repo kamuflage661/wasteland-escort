@@ -1,0 +1,76 @@
+World:
+	LuaScript:
+		Scripts: escort.lua
+	-StartingUnits@mcvonly:
+	-StartingUnits@lightallies:
+	-StartingUnits@lightsoviet:
+	-StartingUnits@heavyallies:
+	-StartingUnits@heavysoviet:
+	StartingUnits@escort:
+		Class: none
+		ClassName: options-starting-units.mcv-only
+		Factions: allies, england, france, germany, soviet, russia, ukraine
+		SupportActors: e1,e2,e4,spy,medi,dog
+		InnerSupportRadius: 1
+		OuterSupportRadius: 3
+	SpawnStartingUnits:
+		DropdownVisible: False
+		DropdownLocked: True
+	MapOptions:
+		TechLevelDropdownLocked: True
+		TechLevelDropdownVisible: False
+		ShortGameCheckboxLocked: True
+		ShortGameCheckboxEnabled: False
+		ShortGameCheckboxVisible: False
+	CrateSpawner:
+		CheckboxEnabled: False
+		CheckboxLocked: True
+		CheckboxVisible: False
+	MapBuildRadius:
+		AllyBuildRadiusCheckboxVisible: False
+		BuildRadiusCheckboxVisible: False
+	TimeLimitManager:
+		TimeLimitLocked: True
+		TimeLimitDropdownVisible: False
+	MapStartingLocations:
+		SeparateTeamSpawnsCheckboxEnabled: False
+		SeparateTeamSpawnsCheckboxLocked: True
+		SeparateTeamSpawnsCheckboxVisible: False
+
+Player:
+	-ConquestVictoryConditions:
+	PlayerResources:
+		DefaultCash: 0
+		DefaultCashDropdownLocked: True
+		DefaultCashDropdownVisible: False
+	Shroud:
+		FogCheckboxLocked: True
+		FogCheckboxEnabled: True
+		FogCheckboxVisible: False
+		ExploredMapCheckboxLocked: True
+		ExploredMapCheckboxEnabled: False
+		ExploredMapCheckboxVisible: False
+	-ModularBot@RushAI:
+	-ModularBot@NormalAI:
+	-ModularBot@NavalAI:
+	-ModularBot@TurtleAI:
+	DummyBot@EscortAI:
+		Name: Escort AI
+		Type: escort
+
+# The captive: a civilian woman who neither wanders nor runs away; the script moves her.
+CAPTIVE:
+	Inherits: C3
+	-ScaredyCat:
+	-Wanders:
+	Health:
+		HP: 3000
+	Tooltip:
+		Name: Captive
+
+# The escape car: a jeep nobody drives until the end.
+ESCAPECAR:
+	Inherits: JEEP
+	-Buildable:
+	Tooltip:
+		Name: Escape car
