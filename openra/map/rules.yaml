@@ -72,5 +72,7 @@ CAPTIVE:
 ESCAPECAR:
 	Inherits: JEEP
 	-Buildable:
+	RenderSprites:
+		Image: jeep
 	Tooltip:
 		Name: Escape car
